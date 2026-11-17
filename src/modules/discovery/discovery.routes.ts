@@ -8,6 +8,7 @@ import { paginationSchema } from '../../utils/pagination.js';
 import * as service from './discovery.service.js';
 import { requireAddressProof } from '../../lib/addressProof.js';
 import { areaIdsQuery } from '../../lib/areaIds.js';
+import { AUDIENCES } from '../../lib/audience.js';
 import {
   CONTENT_LIMITS as L,
   descriptionField,
@@ -61,6 +62,8 @@ const eventFields = z.object({
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
   googlePlaceId: z.string().max(300).nullable().optional(),
+  // "Post in" for events (BUG-115); older builds send none and stay city-wide.
+  audience: z.enum(AUDIENCES).optional(),
   isPrivate: z.boolean().optional(),
   isPaid: z.boolean().optional(),
   price: priceField.optional(),
@@ -187,6 +190,8 @@ const groupFields = z.object({
   description: descriptionField.optional(),
   photoUrl: z.string().optional(),
   durationDays: z.coerce.number().int().positive().optional(),
+  // "Members from" (BUG-115); older builds send none and stay city-wide.
+  audience: z.enum(AUDIENCES).optional(),
   isPrivate: z.boolean().optional(),
   isPaid: z.boolean().optional(),
   price: priceField.optional(),

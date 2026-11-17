@@ -1036,8 +1036,14 @@ model SpAvailability {
 model Post {
   id                 Int      @id @default(autoincrement())
   userId             Int      @map("user_id")
-  postType           String   @map("post_type") // buy_sell | ask_help | offer_help | share_update
+  postType           String   @map("post_type") // buyer | seller | general | query | help | recommendation
+  /// Optional headline above the text (Figma "Write a Post", BUG-108).
+  title              String?  @db.VarChar(100)
   textContent        String?  @map("text_content")
+  /// Who it's for, relative to the author's address: society | lane | area | city (BUG-115).
+  audience           String   @default("city")
+  /// The author's "Notify me of replies" switch: off, comments on it don't notify them.
+  notifyReplies      Boolean  @default(true) @map("notify_replies")
   sharingAllowed     Boolean  @default(true) @map("sharing_allowed")
   visibilityCircleId Int?     @map("visibility_circle_id")
   isActive           Boolean  @default(true) @map("is_active")
@@ -1210,6 +1216,8 @@ model Event {
   googlePlaceId       String?   @map("google_place_id")
   onlineLink          String?   @map("online_link")
   visibilityCircleId  Int?      @map("visibility_circle_id")
+  /// Who it's for: society | lane | area | city of the host's address (BUG-115).
+  audience            String    @default("city")
   isPrivate           Boolean   @default(false) @map("is_private")
   isPaid              Boolean   @default(false) @map("is_paid")
   price               Decimal?  @db.Decimal(10, 2)
@@ -1344,6 +1352,8 @@ model InterestGroup {
   validityFrom          DateTime? @map("validity_from") @db.Date
   validityTo            DateTime? @map("validity_to") @db.Date
   visibilityCircleId    Int?      @map("visibility_circle_id")
+  /// "Members from": society | lane | area | city of the creator's address (BUG-115).
+  audience              String    @default("city")
   isPrivate             Boolean   @default(false) @map("is_private")
   isPaid                Boolean   @default(false) @map("is_paid")
   price                 Decimal?  @db.Decimal(10, 2)

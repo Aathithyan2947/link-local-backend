@@ -1,13 +1,14 @@
 import { prisma } from '../../lib/prisma.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { buildMeta, type PaginationParams, toPrismaPagination } from '../../utils/pagination.js';
-import { isInCityArea } from '../../lib/cityArea.js';
+import { distanceKm, isInCityArea } from '../../lib/cityArea.js';
 import { LOCALITY_LIMITS, localityText, pincode as pincodeRule } from '../../lib/localityText.js';
 import { z } from 'zod';
 import type {
   CreateAddressInput,
   CreateMasterInput,
   UpdateMasterInput,
+  BulkMasterInput,
 } from './addresses.schema.js';
 
 /** Resolves an area id from the payload, creating one under the city if needed. */
@@ -340,17 +341,24 @@ interface MasterSubmission {
   userId?: number;
 }
 
+/** A same-named building further than this from the pin is a different building. */
+const SAME_BUILDING_KM = 0.5;
+
 /**
- * Reuses an existing Address Master row that already covers this locality (whether it's
- * approved OR still pending), otherwise queues a new PENDING entry for admin approval.
- * Pending entries are not suggested/autofilled until approved. De-duplication is by:
- *   (a) a nearby APPROVED entry within ~0.3 km (same city), or
- *   (b) a case-insensitive match on the full locality key
- *       (lane1 + lane2 + area + suburb + pincode) in the same city, ANY status.
- * This guarantees only genuinely-new localities are ever inserted — identical or
- * same-locality submissions (regardless of letter-casing or trailing spaces) reuse the
- * existing row instead of creating a duplicate. Returns the matched/created master, or
- * null when there isn't enough locality information to record.
+ * Reuses an existing Address Master row that already covers this locality, otherwise queues
+ * a new PENDING entry for admin approval. Pending entries are not suggested/autofilled until
+ * approved. De-duplication is by:
+ *   (a) the same building: a row in the same city whose building name matches ignoring case,
+ *       spacing and punctuation, in ANY status, unless its pincode differs or its pin is more
+ *       than SAME_BUILDING_KM away. Members type the area or a landmark in many ways, so these
+ *       fields don't split a building (BUG-116).
+ *   (b) for a submission with no building name, a nearby APPROVED locality within ~0.3 km.
+ *       A named building never matches by distance alone: it would vanish into a neighbouring
+ *       approved building and never reach the admin's queue (BUG-119).
+ *   (c) a case-insensitive match on the full locality key
+ *       (complex + lane1 + lane2 + area + suburb + pincode) in the same city, ANY status.
+ * Returns the matched/created master, or null when there isn't enough locality information
+ * to record.
  */
 export async function upsertMasterFromSubmission(input: MasterSubmission) {
   const norm = (s?: string) => s?.trim() || undefined;
@@ -360,18 +368,45 @@ export async function upsertMasterFromSubmission(input: MasterSubmission) {
   const area = norm(input.area);
   const suburb = norm(input.suburb);
   const pincode = norm(input.pincode);
+  const hasPin = input.latitude != null && input.longitude != null;
 
   // Nothing meaningful to record as a locality.
   if (!complex && !lane1 && !lane2 && !area && !suburb) return null;
 
-  // (a) Geographic match: an approved locality within ~0.3 km is the same place.
-  if (input.latitude != null && input.longitude != null) {
-    const near = await findNearbyMaster(input.latitude, input.longitude, 0.3);
+  // (a) Same building. Both sides go through the same normalisation in SQL; approved rows
+  // first, then pending, then rejected.
+  if (complex) {
+    const named = await prisma.$queryRaw<
+      Array<{ id: number; pincode: string | null; latitude: string | null; longitude: string | null }>
+    >`
+      SELECT id, pincode, latitude, longitude FROM address_master
+      WHERE city_id = ${input.cityId}
+        AND complex IS NOT NULL
+        AND btrim(regexp_replace(lower(complex), '[^[:alnum:]]+', ' ', 'g'))
+          = btrim(regexp_replace(lower(${complex}), '[^[:alnum:]]+', ' ', 'g'))
+      ORDER BY CASE status WHEN 'approved' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, id
+    `;
+    const same = named.find(
+      (m) =>
+        !(pincode && m.pincode && m.pincode.trim() !== pincode) &&
+        !(
+          hasPin &&
+          m.latitude != null &&
+          m.longitude != null &&
+          distanceKm(input.latitude!, input.longitude!, Number(m.latitude), Number(m.longitude)) > SAME_BUILDING_KM
+        ),
+    );
+    if (same) return prisma.addressMaster.findUnique({ where: { id: same.id } });
+  }
+
+  // (b) Geographic match for a locality without a building: an approved one within ~0.3 km.
+  if (!complex && hasPin) {
+    const near = await findNearbyMaster(input.latitude!, input.longitude!, 0.3);
     const sameCity = near.find((n) => n.cityId === input.cityId);
     if (sameCity) return prisma.addressMaster.findUnique({ where: { id: sameCity.masterId } });
   }
 
-  // (b) Attribute match on the full locality key, case-insensitive, across ANY status.
+  // (c) Attribute match on the full locality key, case-insensitive, across ANY status.
   // A field absent in the submission must match a NULL value in the row.
   const eq = (v?: string) => (v == null ? null : { equals: v, mode: 'insensitive' as const });
   const existing = await prisma.addressMaster.findFirst({
@@ -387,7 +422,7 @@ export async function upsertMasterFromSubmission(input: MasterSubmission) {
   });
   if (existing) return existing;
 
-  // (c) Genuinely new locality → queue as pending for admin approval.
+  // (d) Genuinely new locality → queue as pending for admin approval.
   return prisma.addressMaster.create({
     data: {
       cityId: input.cityId,
@@ -544,6 +579,29 @@ export async function reviewMaster(id: number, status: 'approved' | 'rejected', 
     data: { status, reviewedBy: adminId, reviewedAt: new Date() },
     select: { id: true, status: true },
   });
+}
+
+/**
+ * Removes a master locality. Members' own addresses are separate rows and stay as they are;
+ * the locality just stops being suggested, and a later submission of it queues it again.
+ */
+export async function deleteMaster(id: number) {
+  return prisma.addressMaster.delete({ where: { id }, select: { id: true } });
+}
+
+/** Approve, reject or delete several master localities at once (BUG-110). */
+export async function bulkMaster(input: BulkMasterInput, adminId: number) {
+  const where = { id: { in: input.ids } };
+  if (input.action === 'delete') {
+    const { count } = await prisma.addressMaster.deleteMany({ where });
+    return { count };
+  }
+  const status = input.action === 'approve' ? 'approved' : 'rejected';
+  const { count } = await prisma.addressMaster.updateMany({
+    where,
+    data: { status, reviewedBy: adminId, reviewedAt: new Date() },
+  });
+  return { count };
 }
 
 /** Admin-created master locality (created already approved). */

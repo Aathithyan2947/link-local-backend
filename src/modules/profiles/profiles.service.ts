@@ -12,6 +12,7 @@ import { advancePercentError, isAdvancePercentField } from '../../lib/advancePay
 import { isTravelDistanceField, travelDistanceError } from './profiles.schema.js';
 import { hashPassword, verifyPassword } from '../../utils/password.js';
 import { creditReferralOnRegistration } from '../referrals/referrals.service.js';
+import { audienceWhere, memberPlace } from '../../lib/audience.js';
 import type { z } from 'zod';
 import type {
   aboutSchema,
@@ -177,11 +178,17 @@ export async function getPublicProfile(profileId: number, viewerUserId: number) 
         where: { blockerId_blockedId: { blockerId: viewerUserId, blockedId: userId } },
       });
 
+  // Narrow "Post in" / "Members from" audiences show only to people in them (BUG-115); the
+  // owner sees all of their own.
+  const viewerPlace = isOwner ? null : await memberPlace(viewerUserId);
+  const forViewer = (owner: 'user' | 'creator') =>
+    viewerPlace ? { AND: [audienceWhere(owner, viewerUserId, viewerPlace)] } : {};
+
   const [hosted, attending, posts, adminGroups, memberGroups, servicesContacted] = await Promise.all([
-    prisma.event.findMany({ where: { creatorId: userId, isActive: true }, orderBy: { date: 'desc' }, take: 10, include: eventInclude }),
-    prisma.event.findMany({ where: { isActive: true, attendees: { some: { userId, status: 'joined' } } }, orderBy: { date: 'desc' }, take: 10, include: eventInclude }),
+    prisma.event.findMany({ where: { creatorId: userId, isActive: true, ...forViewer('creator') }, orderBy: { date: 'desc' }, take: 10, include: eventInclude }),
+    prisma.event.findMany({ where: { isActive: true, attendees: { some: { userId, status: 'joined' } }, ...forViewer('creator') }, orderBy: { date: 'desc' }, take: 10, include: eventInclude }),
     prisma.post.findMany({
-      where: { userId, isActive: true },
+      where: { userId, isActive: true, ...forViewer('user') },
       orderBy: { createdAt: 'desc' },
       take: 5,
       include: {
@@ -190,8 +197,8 @@ export async function getPublicProfile(profileId: number, viewerUserId: number) 
         _count: { select: { likes: true, comments: true } },
       },
     }),
-    prisma.interestGroupAdmin.findMany({ where: { userId }, include: { group: { include: { _count: { select: { members: true } } } } } }),
-    prisma.interestGroupMember.findMany({ where: { userId, status: 'joined' }, include: { group: { include: { _count: { select: { members: true } } } } } }),
+    prisma.interestGroupAdmin.findMany({ where: { userId, group: forViewer('creator') }, include: { group: { include: { _count: { select: { members: true } } } } } }),
+    prisma.interestGroupMember.findMany({ where: { userId, status: 'joined', group: forViewer('creator') }, include: { group: { include: { _count: { select: { members: true } } } } } }),
     prisma.serviceProviderRating.count({ where: { ratedBy: userId } }),
   ]);
 

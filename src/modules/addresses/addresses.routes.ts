@@ -19,6 +19,7 @@ import {
   reviewMasterSchema,
   createMasterSchema,
   updateMasterSchema,
+  bulkMasterSchema,
   listAddressDocsSchema,
   cityFieldsSchema,
 } from './addresses.schema.js';
@@ -143,6 +144,32 @@ addressesRouter.patch(
     const updated = await service.updateMaster(Number(req.params.id), req.body);
     await writeAudit(req.auth!.sub, 'update_address_master', 'address_master', updated.id);
     ok(res, updated);
+  }),
+);
+
+// Approve, reject or delete ticked localities together (BUG-110)
+addressesRouter.post(
+  '/admin/master/bulk',
+  authenticate('admin'),
+  validate({ body: bulkMasterSchema }),
+  asyncHandler(async (req, res) => {
+    const result = await service.bulkMaster(req.body, req.auth!.sub);
+    await writeAudit(req.auth!.sub, `bulk_${req.body.action}_address_master`, 'address_master', undefined, {
+      ids: req.body.ids,
+      count: result.count,
+    });
+    ok(res, result);
+  }),
+);
+
+// Delete a master locality (BUG-110)
+addressesRouter.delete(
+  '/admin/master/:id',
+  authenticate('admin'),
+  asyncHandler(async (req, res) => {
+    const deleted = await service.deleteMaster(Number(req.params.id));
+    await writeAudit(req.auth!.sub, 'delete_address_master', 'address_master', deleted.id);
+    ok(res, deleted);
   }),
 );
 

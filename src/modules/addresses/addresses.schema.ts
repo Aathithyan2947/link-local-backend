@@ -43,6 +43,12 @@ export const reviewMasterSchema = z.object({
   status: z.enum(['approved', 'rejected']),
 });
 
+// Ticked rows on the Address Master table (BUG-110): approve, reject or delete them together.
+export const bulkMasterSchema = z.object({
+  ids: z.array(z.number().int().positive()).min(1).max(100),
+  action: z.enum(['approve', 'reject', 'delete']),
+});
+
 // Latitude / Longitude are mandatory for a master locality — they power the app's 2 km
 // nearby-autofill, so a locality without coordinates is unusable.
 const latitude = z.number().min(-90).max(90);
@@ -100,3 +106,4 @@ export const cityFieldsSchema = z.object({
 export type CreateAddressInput = z.infer<typeof createAddressSchema>;
 export type CreateMasterInput = z.infer<typeof createMasterSchema>;
 export type UpdateMasterInput = z.infer<typeof updateMasterSchema>;
+export type BulkMasterInput = z.infer<typeof bulkMasterSchema>;

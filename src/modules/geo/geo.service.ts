@@ -390,7 +390,7 @@ export async function autocompletePlaces(input: {
       return [];
     }
 
-    return (body.suggestions ?? []).flatMap(({ placePrediction: p }) =>
+    const suggestions = (body.suggestions ?? []).flatMap(({ placePrediction: p }) =>
       p
         ? [
             {
@@ -401,10 +401,44 @@ export async function autocompletePlaces(input: {
           ]
         : [],
     );
+    return await withoutRejectedBuildings(input.cityId, suggestions);
   } catch (err) {
     logger.error({ err }, 'Google autocomplete call failed');
     return [];
   }
+}
+
+/**
+ * Drops suggestions naming a building the admins rejected in this city's Address Master
+ * (BUG-118): picking one would put that name back into the member's building field. Only
+ * buildings whose every master row is rejected are dropped, so rejecting a duplicate never
+ * hides a building that also has an approved or pending row. Names are compared ignoring case,
+ * spacing and punctuation, the same way the master's own de-duplication does.
+ */
+export async function withoutRejectedBuildings(
+  cityId: number,
+  suggestions: PlaceSuggestion[],
+): Promise<PlaceSuggestion[]> {
+  const names = [...new Set(suggestions.map((s) => s.primaryText).filter((t) => t.trim()))];
+  if (!names.length) return suggestions;
+  const rejected = await prisma.$queryRaw<Array<{ name: string }>>`
+    SELECT t AS name FROM unnest(${names}::text[]) AS t
+    WHERE EXISTS (
+      SELECT 1 FROM address_master m
+      WHERE m.city_id = ${cityId} AND m.complex IS NOT NULL
+        AND btrim(regexp_replace(lower(m.complex), '[^[:alnum:]]+', ' ', 'g'))
+          = btrim(regexp_replace(lower(t), '[^[:alnum:]]+', ' ', 'g'))
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM address_master m
+      WHERE m.city_id = ${cityId} AND m.complex IS NOT NULL AND m.status <> 'rejected'
+        AND btrim(regexp_replace(lower(m.complex), '[^[:alnum:]]+', ' ', 'g'))
+          = btrim(regexp_replace(lower(t), '[^[:alnum:]]+', ' ', 'g'))
+    )
+  `;
+  if (!rejected.length) return suggestions;
+  const drop = new Set(rejected.map((r) => r.name));
+  return suggestions.filter((s) => !drop.has(s.primaryText));
 }
 
 /**

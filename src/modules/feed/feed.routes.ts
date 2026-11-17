@@ -9,11 +9,25 @@ import * as service from './feed.service.js';
 import { postTextField } from '../../lib/contentLimits.js';
 import { requireAddressProof } from '../../lib/addressProof.js';
 import { areaIdsQuery } from '../../lib/areaIds.js';
+import { AUDIENCES } from '../../lib/audience.js';
 
 export const feedRouter = Router();
 
+/** The post types from the Figma (BUG-108). */
+const POST_TYPES = ['buyer', 'seller', 'general', 'query', 'help', 'recommendation'] as const;
+/** What the four older types became; app builds from before BUG-108 still send them. */
+const LEGACY_POST_TYPES: Record<string, (typeof POST_TYPES)[number]> = {
+  buy_sell: 'seller',
+  ask_help: 'query',
+  offer_help: 'help',
+  share_update: 'general',
+};
+const postTypeField = z
+  .enum([...POST_TYPES, 'buy_sell', 'ask_help', 'offer_help', 'share_update'])
+  .transform((v) => LEGACY_POST_TYPES[v] ?? v);
+
 const listQuery = paginationSchema.extend({
-  postType: z.enum(['buy_sell', 'ask_help', 'offer_help', 'share_update']).optional(),
+  postType: postTypeField.optional(),
   scope: z.enum(['society', 'lane', 'area', 'city']).optional(),
   areaId: z.coerce.number().int().optional(),
   // Several areas at once, from Home's Community Discussions dropdown (BUG-086).
@@ -23,9 +37,19 @@ const listQuery = paginationSchema.extend({
 });
 
 const createPostSchema = z.object({
-  postType: z.enum(['buy_sell', 'ask_help', 'offer_help', 'share_update']),
+  postType: postTypeField,
+  // Optional headline (BUG-108); the app counts to 100 like the Figma's "0/100".
+  title: z
+    .string()
+    .trim()
+    .max(100, 'Title can be at most 100 characters')
+    .optional()
+    .transform((v) => v || undefined),
   // 2000, with the app's message (BUG-070).
   textContent: postTextField.optional(),
+  // "Post in" (BUG-115). Older builds send none and keep posting city-wide.
+  audience: z.enum(AUDIENCES).optional(),
+  notifyReplies: z.boolean().optional(),
   media: z
     .array(z.object({ mediaType: z.enum(['photo', 'video']), url: z.string().url() }))
     .optional(),

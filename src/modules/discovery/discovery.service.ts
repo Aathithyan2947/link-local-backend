@@ -32,6 +32,7 @@ import { computeOpenSlots } from '../../lib/slots.js';
 import { resolveProviderKind, resolveProviderFeatures } from '../../lib/providerKind.js';
 import { getCustomFieldsForProfile } from '../../lib/customFields.js';
 import { round1, eventRatingMap, spRatingMap } from '../../lib/ratings.js';
+import { assertAudienceFits, audienceWhere, memberPlace, type Audience } from '../../lib/audience.js';
 
 /** Open, bookable slots for an SP (for the resident's schedule view + checkout). */
 export async function getServiceProviderSlots(id: number, from?: string, days?: number) {
@@ -53,6 +54,7 @@ const eventCardInclude = {
 };
 
 export interface CreateEventInput {
+  audience?: Audience;
   title: string;
   description?: string;
   photoUrl?: string;
@@ -87,6 +89,8 @@ export async function listEvents(
   const where: Record<string, unknown> = {
     isActive: true,
     ...(hasFilter ? { creator: { profile: { address: addressFilter } } } : {}),
+    // Only events whose audience includes the caller (BUG-115).
+    AND: [audienceWhere('creator', userId, ctx)],
     // `upcoming`: today onwards (My Events → Events near you), instead of oldest-first history.
     ...(params.upcoming ? { date: { gte: todayInIndia() } } : {}),
   };
@@ -217,6 +221,7 @@ function assertSchedulable(date: Date, startTime: Date | null) {
 }
 
 export async function createEvent(userId: number, data: CreateEventInput) {
+  await assertAudienceFits(userId, data.audience);
   const date = parseDate(data.date) ?? new Date();
   const startTime = parseDate(data.startTime);
   assertSchedulable(date, startTime);
@@ -235,6 +240,7 @@ export async function createEvent(userId: number, data: CreateEventInput) {
       longitude: data.longitude,
       googlePlaceId: data.googlePlaceId,
       onlineLink: data.onlineLink,
+      audience: data.audience,
       isPrivate: data.isPrivate ?? false,
       isPaid: data.isPaid ?? false,
       price: data.price,
@@ -260,6 +266,7 @@ export async function updateEvent(eventId: number, userId: number, data: Partial
   });
   if (!event) throw ApiError.notFound('Event not found');
   if (event.creatorId !== userId) throw ApiError.forbidden('Only the host can edit this event');
+  await assertAudienceFits(userId, data.audience);
 
   // Only a reschedule has to be in the future — editing the description of an event that has
   // already started must still work.
@@ -291,6 +298,7 @@ export async function updateEvent(eventId: number, userId: number, data: Partial
       longitude: data.longitude,
       googlePlaceId: data.googlePlaceId,
       onlineLink: data.onlineLink,
+      audience: data.audience,
       isPrivate: data.isPrivate,
       isPaid: data.isPaid,
       price: data.price,
@@ -476,6 +484,8 @@ export async function listGroups(
   const where: Record<string, unknown> = {
     isActive: true,
     ...(hasFilter ? { creator: { profile: { address: addressFilter } } } : {}),
+    // Only groups whose "Members from" includes the caller (BUG-115).
+    AND: [audienceWhere('creator', userId, ctx)],
   };
   if (params.q) where.title = { contains: params.q, mode: 'insensitive' };
   // Groups to discover only: not the caller's own, nor ones they're in or waiting to join.
@@ -504,6 +514,7 @@ const groupCardInclude = {
 };
 
 export interface CreateGroupInput {
+  audience?: Audience;
   title: string;
   description?: string;
   photoUrl?: string;
@@ -638,14 +649,16 @@ export async function listGroupDiscussions(groupId: number, viewerId: number, ar
  */
 export async function listGroupMembers(groupId: number, viewerId: number) {
   const joined = { groupId, status: 'joined' };
-  const [group, adminRow] = await Promise.all([
+  const [group, adminRows] = await Promise.all([
     prisma.interestGroup.findUnique({
       where: { id: groupId },
       select: { creatorId: true },
     }),
-    prisma.interestGroupAdmin.findFirst({ where: { groupId, userId: viewerId }, select: { id: true } }),
+    prisma.interestGroupAdmin.findMany({ where: { groupId }, select: { userId: true } }),
   ]);
-  const seesEveryone = group?.creatorId === viewerId || adminRow !== null;
+  const adminIds = new Set(adminRows.map((a) => a.userId));
+  if (group) adminIds.add(group.creatorId);
+  const seesEveryone = adminIds.has(viewerId);
   const ctx = seesEveryone ? null : await resolveUserScopeContext(viewerId);
   const [rows, total] = await Promise.all([
     prisma.interestGroupMember.findMany({
@@ -679,6 +692,8 @@ export async function listGroupMembers(groupId: number, viewerId: number) {
     name: m.user.profile?.name ?? 'Member',
     photoUrl: m.user.profile?.photoUrl ?? null,
     isCreator: m.user.id === group?.creatorId,
+    // The Group Members page lists admins (creator included) apart from members (BUG-082).
+    isAdmin: adminIds.has(m.user.id),
     joinedAt: m.joinedAt,
   }));
   return { members, hiddenCount: Math.max(0, total - members.length) };
@@ -706,6 +721,7 @@ export async function clearGroupChat(groupId: number, userId: number) {
 // ── Groups lifecycle (create / join / leave / pay / rate / post) ──
 
 export async function createGroup(userId: number, data: CreateGroupInput) {
+  await assertAudienceFits(userId, data.audience);
   const group = await prisma.interestGroup.create({
     data: {
       creatorId: userId,
@@ -713,6 +729,7 @@ export async function createGroup(userId: number, data: CreateGroupInput) {
       description: data.description,
       photoUrl: data.photoUrl,
       durationDays: data.durationDays,
+      audience: data.audience,
       isPrivate: data.isPrivate ?? false,
       isPaid: data.isPaid ?? false,
       price: data.price,
@@ -734,6 +751,7 @@ export async function updateGroup(groupId: number, userId: number, data: Partial
   const group = await prisma.interestGroup.findUnique({ where: { id: groupId }, select: { creatorId: true, photoUrl: true } });
   if (!group) throw ApiError.notFound('Group not found');
   if (group.creatorId !== userId) throw ApiError.forbidden('Only the creator can edit this group');
+  await assertAudienceFits(userId, data.audience);
   if (data.maxMembers != null) {
     const joined = await prisma.interestGroupMember.count({ where: { groupId, status: 'joined' } });
     if (data.maxMembers < joined) {
@@ -748,6 +766,7 @@ export async function updateGroup(groupId: number, userId: number, data: Partial
       description: data.description,
       photoUrl: data.photoUrl,
       durationDays: data.durationDays,
+      audience: data.audience,
       isPrivate: data.isPrivate,
       isPaid: data.isPaid,
       price: data.price,
@@ -1140,6 +1159,13 @@ export async function getServiceProvider(id: number, callerId?: number) {
             ...(callerId != null ? [{ invitedUsers: { some: { invitedUserId: callerId } } }] : []),
           ],
         };
+  // Narrow "Post in" / "Members from" audiences show only to people in them (BUG-115); the
+  // owner sees all of their own.
+  const callerPlace = callerId != null && callerId !== userId ? await memberPlace(callerId) : null;
+  const forCaller = (owner: 'user' | 'creator') =>
+    callerId === userId
+      ? {}
+      : { AND: [callerId != null && callerPlace ? audienceWhere(owner, callerId, callerPlace) : { audience: 'city' }] };
 
   const [ragg, hosted, attending, posts, adminGroups, memberGroups, customFields, privacy] = await Promise.all([
     prisma.serviceProviderRating.aggregate({
@@ -1148,7 +1174,7 @@ export async function getServiceProvider(id: number, callerId?: number) {
       _count: { rating: true },
     }),
     prisma.event.findMany({
-      where: { creatorId: userId, isActive: true, ...visibleToCaller },
+      where: { creatorId: userId, isActive: true, ...visibleToCaller, ...forCaller('creator') },
       orderBy: { date: 'desc' },
       take: 10,
       include: eventInclude,
@@ -1156,13 +1182,18 @@ export async function getServiceProvider(id: number, callerId?: number) {
     isProvider
       ? Promise.resolve([])
       : prisma.event.findMany({
-          where: { isActive: true, attendees: { some: { userId, status: 'joined' } }, ...visibleToCaller },
+          where: {
+            isActive: true,
+            attendees: { some: { userId, status: 'joined' } },
+            ...visibleToCaller,
+            ...forCaller('creator'),
+          },
           orderBy: { date: 'desc' },
           take: 10,
           include: eventInclude,
         }),
     prisma.post.findMany({
-      where: { userId, isActive: true },
+      where: { userId, isActive: true, ...forCaller('user') },
       orderBy: { createdAt: 'desc' },
       take: 5,
       include: {
@@ -1172,11 +1203,11 @@ export async function getServiceProvider(id: number, callerId?: number) {
       },
     }),
     prisma.interestGroupAdmin.findMany({
-      where: { userId },
+      where: { userId, group: forCaller('creator') },
       include: { group: { include: { _count: { select: { members: true } } } } },
     }),
     prisma.interestGroupMember.findMany({
-      where: { userId, status: 'joined' },
+      where: { userId, status: 'joined', group: forCaller('creator') },
       include: { group: { include: { _count: { select: { members: true } } } } },
     }),
     getCustomFieldsForProfile(id, { onlyAnswered: true }),

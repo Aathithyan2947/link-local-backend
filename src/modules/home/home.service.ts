@@ -5,6 +5,7 @@ import { todayInIndia, withViewerEventState } from '../../lib/eventTiming.js';
 import { eventRatingMap, spRatingMap } from '../../lib/ratings.js';
 import { visibleMembersWhere } from '../members/members.service.js';
 import { POINTS_PER_REFERRAL } from '../referrals/referrals.service.js';
+import { audienceWhere } from '../../lib/audience.js';
 // Circular with feed.service, which imports this module's scope helpers — safe because both
 // sides only call each other's functions at request time, never while loading.
 import { decorateDiscussions } from '../feed/feed.service.js';
@@ -153,7 +154,11 @@ async function countByScope(
   const totals = await Promise.all(
     entries.map(async ([, filter]) => {
       const has = Object.keys(filter).length > 0;
-      const creatorWhere = has ? { creator: { profile: { address: filter } } } : {};
+      const creatorWhere = {
+        ...(has ? { creator: { profile: { address: filter } } } : {}),
+        // Only what the viewer is in the audience of (BUG-115), like the lists themselves.
+        AND: [audienceWhere('creator', userId, ctx)],
+      };
       const spWhere = { ...(has ? { address: filter } : {}), AND: [visibleProfileWhere(ctx)] };
       const [sps, events, groups] = await Promise.all([
         prisma.profile.count({
@@ -223,8 +228,16 @@ export async function getHomeFeed(userId: number, opts: { scope?: HomeScope; are
     viewerCoords(userId),
   ]);
 
-  const cityWhere = hasFilter ? { creator: { profile: { address: addressFilter } } } : {};
-  const postCityWhere = hasFilter ? { user: { profile: { address: addressFilter } } } : {};
+  // Groups, workshops and discussions also follow their "Post in" / "Members from" audience
+  // (BUG-115), so Home shows the viewer only what is meant for them.
+  const cityWhere = {
+    ...(hasFilter ? { creator: { profile: { address: addressFilter } } } : {}),
+    AND: [audienceWhere('creator', userId, ctx)],
+  };
+  const postCityWhere = {
+    ...(hasFilter ? { user: { profile: { address: addressFilter } } } : {}),
+    AND: [audienceWhere('user', userId, ctx)],
+  };
   // Providers the viewer may see (Profile visibility) — the list, its count and the service
   // badges all use this, so the numbers match the list behind them.
   const spCityWhere = { ...(hasFilter ? { address: addressFilter } : {}), AND: [visibleProfileWhere(ctx)] };

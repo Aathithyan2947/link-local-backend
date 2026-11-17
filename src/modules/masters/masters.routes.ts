@@ -202,6 +202,29 @@ mastersRouter.patch(
   }),
 );
 
+// Custom question delete: removes providers' answers to it in the same transaction, as the
+// sub-category delete does. The generic delete hit the answers' foreign key and failed once
+// anyone had answered. Questions shown only when this one had an answer become always shown.
+mastersRouter.delete(
+  '/subcategory-fields/:id',
+  authenticate('admin'),
+  requireAdminRole('super_admin'),
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const field = await prisma.serviceSubcategoryField.findUnique({ where: { id } });
+    if (!field) throw ApiError.notFound('Question not found');
+    await prisma.$transaction([
+      prisma.spProfileCustomField.deleteMany({ where: { fieldId: id } }),
+      prisma.serviceSubcategoryField.updateMany({
+        where: { dependsOnFieldId: id },
+        data: { dependsOnFieldId: null, dependsOnValue: null },
+      }),
+      prisma.serviceSubcategoryField.delete({ where: { id } }),
+    ]);
+    ok(res, { id, deleted: true });
+  }),
+);
+
 mastersRouter.use(
   '/subcategory-fields',
   crudRouter({

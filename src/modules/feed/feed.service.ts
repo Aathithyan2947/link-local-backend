@@ -11,6 +11,7 @@ import {
 import { bumpUserStats } from '../../lib/stats.js';
 import { emitNotification } from '../../lib/notify.js';
 import { assertProfileVisible } from '../../lib/profileVisibility.js';
+import { assertAudienceFits, audienceWhere, memberPlace, type Audience } from '../../lib/audience.js';
 
 const authorSelect = {
   user: { select: { id: true, profile: { select: { id: true, name: true, photoUrl: true } } } },
@@ -86,7 +87,11 @@ export async function listPosts(
   userId: number,
   params: PaginationParams & { postType?: string; scope?: HomeScope; areaId?: number; areaIds?: number[]; userId?: number },
 ) {
-  const where: Record<string, unknown> = { isActive: true };
+  // Only posts whose "Post in" audience includes the caller (BUG-115), here and on profiles.
+  const where: Record<string, unknown> = {
+    isActive: true,
+    AND: [audienceWhere('user', userId, await memberPlace(userId))],
+  };
   if (params.postType) where.postType = params.postType;
 
   // A profile's "View More": everything that member posted, not limited to the viewer's city
@@ -181,13 +186,24 @@ export async function getPost(id: number, userId: number) {
 
 export async function createPost(
   userId: number,
-  data: { postType: string; textContent?: string; media?: { mediaType: string; url: string }[] },
+  data: {
+    postType: string;
+    title?: string;
+    textContent?: string;
+    audience?: Audience;
+    notifyReplies?: boolean;
+    media?: { mediaType: string; url: string }[];
+  },
 ) {
+  await assertAudienceFits(userId, data.audience);
   const post = await prisma.post.create({
     data: {
       userId,
       postType: data.postType,
+      title: data.title,
       textContent: data.textContent,
+      audience: data.audience,
+      notifyReplies: data.notifyReplies,
       media: data.media?.length
         ? { create: data.media.map((m, i) => ({ ...m, sortOrder: i })) }
         : undefined,
@@ -229,7 +245,7 @@ export async function addComment(
   comment: string,
   parentCommentId?: number,
 ) {
-  const post = await prisma.post.findUnique({ where: { id: postId }, select: { userId: true } });
+  const post = await prisma.post.findUnique({ where: { id: postId }, select: { userId: true, notifyReplies: true } });
   if (!post) throw ApiError.notFound('Post not found');
   await assertCanInteract(postId, userId);
 
@@ -264,7 +280,8 @@ export async function addComment(
     data: { userId, postId, comment, parentCommentId: parent?.id },
     include: authorSelect,
   });
-  if (post.userId !== userId) {
+  // The author's "Notify me of replies" switch on the post (BUG-108).
+  if (post.userId !== userId && post.notifyReplies) {
     await emitNotification({
       userId: post.userId,
       title: parent ? 'New reply' : 'New comment',

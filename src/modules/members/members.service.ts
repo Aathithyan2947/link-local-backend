@@ -47,6 +47,8 @@ export interface MemberItem {
   /** Their service (providers) or profession (residents), when set. */
   roleLabel: string | null;
   areaName: string | null;
+  /** When they signed up: the app marks members who joined recently (BUG-079 "Welcome"). */
+  joinedAt: Date;
 }
 
 export async function listMembers(
@@ -69,7 +71,7 @@ export async function listMembers(
         userId: true,
         name: true,
         photoUrl: true,
-        user: { select: { userType: true } },
+        user: { select: { userType: true, createdAt: true } },
         address: { select: { lane2: true, area: { select: { areaName: true } } } },
         serviceTypes: { where: { subcategory: { isActive: true } }, take: 1, select: { subcategory: { select: { name: true } } } },
         professions: { take: 1, select: { professionMaster: { select: { category: true } } } },
@@ -92,6 +94,7 @@ export async function listMembers(
         : (r.professions[0]?.professionMaster?.category ?? null),
       // The neighbourhood, same rule as provider cards and profiles (localityName).
       areaName: localityName(r.address),
+      joinedAt: r.user.createdAt,
     };
   });
   return { items, meta: buildMeta(params.page, params.pageSize, total) };
