@@ -1,3 +1,4 @@
+import type { Event } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { assertProfileVisible, visibleProfileWhere } from '../../lib/profileVisibility.js';
 import {
@@ -8,6 +9,7 @@ import {
 } from '../../lib/providerLocation.js';
 import {
   eventStartsAt,
+  formatEventWhen,
   hasEventEnded,
   hasEventStarted,
   todayInIndia,
@@ -31,7 +33,7 @@ import { resolveCoupon, redeemCoupon } from '../../lib/coupons.js';
 import { computeOpenSlots } from '../../lib/slots.js';
 import { resolveProviderKind, resolveProviderFeatures } from '../../lib/providerKind.js';
 import { getCustomFieldsForProfile } from '../../lib/customFields.js';
-import { round1, eventRatingMap, spRatingMap } from '../../lib/ratings.js';
+import { round1, eventRatingMap, eventSeriesId, spRatingMap } from '../../lib/ratings.js';
 import { assertAudienceFits, audienceWhere, memberPlace, type Audience } from '../../lib/audience.js';
 
 /** Open, bookable slots for an SP (for the resident's schedule view + checkout). */
@@ -109,7 +111,7 @@ export async function listEvents(
     prisma.event.count({ where }),
   ]);
   const [ratings, withState] = await Promise.all([
-    eventRatingMap(items.map((e) => e.id)),
+    eventRatingMap(items),
     withViewerEventState(items, userId),
   ]);
   const enriched = withState.map((e) => ({
@@ -155,23 +157,45 @@ export async function getEvent(id: number, viewerId?: number) {
         },
       },
       rawMaterials: true,
-      ratings: {
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-        include: {
-          user: { select: { id: true, userType: true, profile: { select: { name: true } } } },
-        },
-      },
       _count: { select: { attendees: { where: { status: 'joined' } } } },
     },
   });
   if (!event) throw ApiError.notFound('Event not found');
 
-  const agg = await prisma.eventRating.aggregate({
-    where: { eventId: id, rating: { not: null } },
-    _avg: { rating: true },
-    _count: { rating: true },
-  });
+  // Reviews, the rating and the dates come from the whole series, the main event and its child
+  // events (BUG-121), so a new date shows the reviews of the earlier ones.
+  const seriesId = eventSeriesId(event);
+  const isHost = viewerId != null && event.creatorId === viewerId;
+  const [agg, ratings, seriesRows, myReview, signUps] = await Promise.all([
+    prisma.eventRating.aggregate({
+      where: { parentEventId: seriesId, rating: { not: null } },
+      _avg: { rating: true },
+      _count: { rating: true },
+    }),
+    prisma.eventRating.findMany({
+      where: { parentEventId: seriesId },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      include: {
+        user: { select: { id: true, userType: true, profile: { select: { name: true } } } },
+        // The date the reviewer attended.
+        event: { select: { id: true, date: true, startTime: true } },
+      },
+    }),
+    prisma.event.findMany({
+      where: { isActive: true, OR: [{ id: seriesId }, { parentEventId: seriesId }] },
+      orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+      select: { id: true, date: true, startTime: true, durationMinutes: true },
+    }),
+    viewerId
+      ? prisma.eventRating.findFirst({
+          where: { parentEventId: seriesId, userId: viewerId },
+          orderBy: { id: 'desc' },
+          select: { eventId: true, rating: true, review: true },
+        })
+      : null,
+    isHost ? prisma.eventAttendee.count({ where: { eventId: id, status: { in: SIGNED_UP } } }) : 0,
+  ]);
 
   let myAttendance: { status: string; paymentStatus: string | null } | null = null;
   if (viewerId) {
@@ -179,7 +203,6 @@ export async function getEvent(id: number, viewerId?: number) {
     if (a) myAttendance = { status: a.status, paymentStatus: a.paymentStatus };
   }
 
-  const isHost = viewerId != null && event.creatorId === viewerId;
   // The host's own address goes to the host only; everyone else gets the neighbourhood and
   // city. It used to send the host's full home address to every viewer.
   const creatorProfile = event.creator.profile;
@@ -192,15 +215,23 @@ export async function getEvent(id: number, viewerId?: number) {
   return {
     ...event,
     creator,
+    ratings,
     ratingAvg: agg._avg.rating != null ? Math.round(agg._avg.rating * 10) / 10 : null,
     ratingCount: agg._count.rating,
     myAttendance,
+    myReview,
     // Decided here so the app never needs its own copy of the review rules.
     isHost,
     hasStarted: hasEventStarted(event),
     hasEnded: hasEventEnded(event),
     canReview: viewerId != null && eventReviewBlocker(event, viewerId, myAttendance) === null,
     canJoin: !isHost && !hasEventStarted(event) && myAttendance?.status !== 'joined',
+    isChild: event.parentEventId != null,
+    mainEventId: seriesId,
+    canCreateChild: isHost && event.isActive,
+    seriesEvents: seriesRows.map((e) => ({ ...e, hasStarted: hasEventStarted(e), hasEnded: hasEventEnded(e) })),
+    // The form fields the host can't change, and why (the app greys them out).
+    lockedFields: isHost ? lockedEventFields(event.parentEventId != null, signUps > 0) : {},
   };
 }
 
@@ -217,6 +248,139 @@ function assertSchedulable(date: Date, startTime: Date | null) {
   }
   if (startsAt.getTime() - Date.now() > MAX_EVENT_LEAD_MS) {
     throw ApiError.badRequest('Pick a date within the next year', fieldError('date', 'Pick a date within the next year'));
+  }
+}
+
+// ── Event series: child events, edit locks, change alerts (BUG-121) ──
+
+/** Attendees who count as signed up: joined, or waiting for the host's approval. */
+const SIGNED_UP = ['joined', 'pending_approval'];
+
+/** The event form's fields, as the app sends them. */
+const EVENT_FORM_FIELDS = [
+  'title', 'description', 'photoUrl', 'date', 'startTime', 'durationMinutes', 'mode', 'location',
+  'onlineLink', 'audience', 'isPaid', 'price', 'maxAttendees', 'rawMaterials',
+] as const;
+
+/** What a child event can change; the rest stays as copied from its main event. */
+const CHILD_EDITABLE: ReadonlySet<string> = new Set(['audience', 'date', 'startTime', 'isPaid', 'price']);
+
+/** What the host can't change once anyone has signed up (an admin still can move the date). */
+const LOCKED_ONCE_JOINED: ReadonlySet<string> = new Set([
+  'date', 'startTime', 'mode', 'location', 'onlineLink', 'isPaid', 'price',
+]);
+
+const CHILD_LOCKED_MSG = 'This is a child event: only who can see it, the date, the time and the price can be changed';
+
+function lockedOnceJoinedMessage(field: string) {
+  if (field === 'date' || field === 'startTime') {
+    return (
+      "People have joined, so the date and time can't be changed. " +
+      'Create a child event for a new date, or contact support.'
+    );
+  }
+  const what =
+    field === 'isPaid' || field === 'price' ? 'the price' : field === 'onlineLink' ? 'the link' : 'the place';
+  return `People have joined, so ${what} can't be changed. Contact support if it has to change.`;
+}
+
+/** The form fields the host can't change, and why: copied from the main event, or people joined. */
+function lockedEventFields(isChild: boolean, hasSignUps: boolean) {
+  const locked: Record<string, 'main_event' | 'joined'> = {};
+  for (const f of EVENT_FORM_FIELDS) {
+    if (isChild && !CHILD_EDITABLE.has(f)) locked[f] = 'main_event';
+    else if (hasSignUps && LOCKED_ONCE_JOINED.has(f)) locked[f] = 'joined';
+  }
+  return locked;
+}
+
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
+const hhmm = (t: Date | null) => (t ? t.toISOString().slice(11, 16) : '');
+const asText = (v: unknown) => (v == null ? '' : String(v).trim());
+const asNumber = (v: unknown) => (v == null || v === '' ? null : Number(v));
+
+/** The fields an edit really changes: the app sends the whole form, changed or not. */
+function changedEventFields(event: Event, data: Partial<CreateEventInput>): string[] {
+  const changed: string[] = [];
+  const differs = (key: string, a: unknown, b: unknown) => {
+    if (a !== b) changed.push(key);
+  };
+  if (data.date !== undefined) differs('date', ymd(parseDate(data.date) ?? event.date), ymd(event.date));
+  if (data.startTime !== undefined) differs('startTime', hhmm(parseDate(data.startTime)), hhmm(event.startTime));
+  const texts = ['title', 'description', 'photoUrl', 'mode', 'onlineLink', 'audience', 'eligibilityGender'] as const;
+  for (const key of texts) {
+    if (data[key] !== undefined) differs(key, asText(data[key]), asText(event[key]));
+  }
+  // A place is its text and, when picked from place search, its place id.
+  if (
+    (data.location !== undefined && asText(data.location) !== asText(event.location)) ||
+    (data.googlePlaceId !== undefined && (data.googlePlaceId ?? null) !== event.googlePlaceId)
+  ) {
+    changed.push('location');
+  }
+  for (const key of ['durationMinutes', 'maxAttendees', 'eligibilityMinAge', 'price'] as const) {
+    if (data[key] !== undefined) differs(key, asNumber(data[key]), asNumber(event[key]));
+  }
+  for (const key of ['isPaid', 'isPrivate'] as const) {
+    if (data[key] !== undefined) differs(key, data[key], event[key]);
+  }
+  return changed;
+}
+
+/** How an attendee's notification names a changed field (visibility changes aren't sent). */
+const CHANGE_LABELS: Record<string, string> = {
+  title: 'title',
+  description: 'description',
+  photoUrl: 'photo',
+  date: 'date and time',
+  startTime: 'date and time',
+  durationMinutes: 'duration',
+  mode: 'place',
+  location: 'place',
+  onlineLink: 'link',
+  isPaid: 'price',
+  price: 'price',
+  maxAttendees: 'number of places',
+  eligibilityMinAge: 'eligibility',
+  eligibilityGender: 'eligibility',
+};
+
+const listOf = (items: string[]) =>
+  items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+
+/** Tells everyone who joined or is waiting for approval (and [also]) that their event changed. */
+async function notifyEventChange(eventId: number, title: string, body: string, also: number[] = []) {
+  const attendees = await prisma.eventAttendee.findMany({
+    where: { eventId, status: { in: SIGNED_UP } },
+    select: { userId: true },
+  });
+  const userIds = new Set([...attendees.map((a) => a.userId), ...also]);
+  await Promise.all(
+    [...userIds].map((userId) =>
+      emitNotification({ userId, title, body, type: 'event_update', entityType: 'event', entityId: eventId }),
+    ),
+  );
+}
+
+/** Two events of one series can't start at the same moment. [msg] is the host's wording. */
+async function assertFreeInSeries(
+  seriesId: number,
+  date: Date,
+  startTime: Date | null,
+  exceptId?: number,
+  msg = 'You already host this event at that date and time',
+) {
+  const startsAt = eventStartsAt(date, startTime).getTime();
+  const series = await prisma.event.findMany({
+    where: {
+      isActive: true,
+      OR: [{ id: seriesId }, { parentEventId: seriesId }],
+      ...(exceptId != null ? { id: { not: exceptId } } : {}),
+    },
+    select: { date: true, startTime: true },
+  });
+  if (series.some((e) => eventStartsAt(e.date, e.startTime).getTime() === startsAt)) {
+    throw ApiError.badRequest(msg, fieldError('startTime', msg));
   }
 }
 
@@ -259,14 +423,98 @@ export async function createEvent(userId: number, data: CreateEventInput) {
   return event;
 }
 
-export async function updateEvent(eventId: number, userId: number, data: Partial<CreateEventInput>) {
-  const event = await prisma.event.findUnique({
+export interface CloneEventInput {
+  date: string;
+  startTime: string;
+  audience?: Audience;
+  isPaid?: boolean;
+  price?: number;
+}
+
+/**
+ * "Create a child event": the host runs their event again on another date (BUG-121). Only who
+ * can see it, the date and time, and free/paid can differ; everything else is copied here from
+ * the main event, so an altered request can't change it. A child's child joins the main
+ * event's series. Every event can be cloned by its host for now (the guidelines leave the
+ * "Allow cloning" switch out of the MVP), so `allowCloning` isn't checked.
+ */
+export async function cloneEvent(eventId: number, userId: number, data: CloneEventInput) {
+  const source = await prisma.event.findUnique({
     where: { id: eventId },
-    select: { creatorId: true, photoUrl: true, date: true, startTime: true },
+    select: { id: true, parentEventId: true, creatorId: true, isActive: true },
   });
+  if (!source?.isActive) throw ApiError.notFound('Event not found');
+  const main = await prisma.event.findUnique({ where: { id: eventSeriesId(source) }, include: { rawMaterials: true } });
+  if (source.creatorId !== userId || main?.creatorId !== userId) {
+    throw ApiError.forbidden('Only the host can create a child event');
+  }
+
+  const audience = data.audience ?? (main.audience as Audience);
+  await assertAudienceFits(userId, audience);
+  const date = parseDate(data.date) ?? new Date();
+  const startTime = parseDate(data.startTime);
+  assertSchedulable(date, startTime);
+  await assertFreeInSeries(main.id, date, startTime);
+  const isPaid = data.isPaid ?? main.isPaid;
+  const price = isPaid ? (data.price ?? main.price) : null;
+  if (isPaid && price == null) {
+    throw ApiError.badRequest('Enter a price for a paid event', fieldError('price', 'Enter a price for a paid event'));
+  }
+
+  const child = await prisma.event.create({
+    data: {
+      creatorId: userId,
+      parentEventId: main.id,
+      clonedBy: userId,
+      title: main.title,
+      description: main.description,
+      photoUrl: main.photoUrl,
+      date,
+      startTime,
+      durationMinutes: main.durationMinutes,
+      mode: main.mode,
+      location: main.location,
+      latitude: main.latitude,
+      longitude: main.longitude,
+      googlePlaceId: main.googlePlaceId,
+      onlineLink: main.onlineLink,
+      visibilityCircleId: main.visibilityCircleId,
+      audience,
+      isPrivate: main.isPrivate,
+      isPaid,
+      price,
+      maxAttendees: main.maxAttendees,
+      couponId: main.couponId,
+      eligibilityMinAge: main.eligibilityMinAge,
+      eligibilityGender: main.eligibilityGender,
+      adminApprovalNeeded: main.adminApprovalNeeded,
+      allowCloning: main.allowCloning,
+      rawMaterials: main.rawMaterials.length
+        ? { create: main.rawMaterials.map(({ material }) => ({ material })) }
+        : undefined,
+    },
+    include: eventCardInclude,
+  });
+  await bumpUserStats(userId, { eventsHosted: 1 });
+  return child;
+}
+
+export async function updateEvent(eventId: number, userId: number, data: Partial<CreateEventInput>) {
+  const event = await prisma.event.findUnique({ where: { id: eventId } });
   if (!event) throw ApiError.notFound('Event not found');
   if (event.creatorId !== userId) throw ApiError.forbidden('Only the host can edit this event');
   await assertAudienceFits(userId, data.audience);
+
+  // A child event keeps its main event's details; once anyone has signed up, the date, place
+  // and price stay put (an admin can still move the date) (BUG-121).
+  const changed = changedEventFields(event, data);
+  const childLocked = event.parentEventId != null ? changed.find((f) => !CHILD_EDITABLE.has(f)) : undefined;
+  if (childLocked) throw ApiError.badRequest(CHILD_LOCKED_MSG, fieldError(childLocked, CHILD_LOCKED_MSG));
+  const joinLocked = changed.find((f) => LOCKED_ONCE_JOINED.has(f));
+  if (joinLocked && (await prisma.eventAttendee.count({ where: { eventId, status: { in: SIGNED_UP } } })) > 0) {
+    const msg = lockedOnceJoinedMessage(joinLocked);
+    throw ApiError.badRequest(msg, fieldError(joinLocked, msg));
+  }
 
   // Only a reschedule has to be in the future — editing the description of an event that has
   // already started must still work.
@@ -274,6 +522,7 @@ export async function updateEvent(eventId: number, userId: number, data: Partial
   const nextStart = data.startTime !== undefined ? parseDate(data.startTime) : event.startTime;
   if (eventStartsAt(nextDate, nextStart).getTime() !== eventStartsAt(event.date, event.startTime).getTime()) {
     assertSchedulable(nextDate, nextStart);
+    await assertFreeInSeries(eventSeriesId(event), nextDate, nextStart, eventId);
   }
   if (data.maxAttendees != null) {
     const joined = await prisma.eventAttendee.count({ where: { eventId, status: 'joined' } });
@@ -308,10 +557,46 @@ export async function updateEvent(eventId: number, userId: number, data: Partial
     },
     include: eventCardInclude,
   });
+  // Child events share their main event's photo: delete the old one only when nothing uses it.
   if (data.photoUrl !== undefined && data.photoUrl !== event.photoUrl && event.photoUrl) {
-    void destroyByUrl(event.photoUrl, 'image');
+    const stillUsed = await prisma.event.count({ where: { photoUrl: event.photoUrl, id: { not: eventId } } });
+    if (stillUsed === 0) void destroyByUrl(event.photoUrl, 'image');
+  }
+  const what = [...new Set(changed.map((f) => CHANGE_LABELS[f]).filter(Boolean))];
+  if (what.length) {
+    await notifyEventChange(eventId, `"${updated.title}" was updated`, `The host changed the ${listOf(what)}.`);
   }
   return updated;
+}
+
+/**
+ * Admin: moves an event to a new date and time, also after people joined (when the host can't).
+ * Everyone signed up, and the host, is told. Returns the old and new values for the audit log,
+ * or null when nothing changed.
+ */
+export async function rescheduleEvent(eventId: number, data: { date: string; startTime: string }) {
+  const event = await prisma.event.findUnique({
+    where: { id: eventId },
+    select: { id: true, title: true, creatorId: true, parentEventId: true, date: true, startTime: true },
+  });
+  if (!event) throw ApiError.notFound('Event not found');
+  const date = parseDate(data.date) ?? event.date;
+  const startTime = parseDate(data.startTime);
+  if (eventStartsAt(date, startTime).getTime() === eventStartsAt(event.date, event.startTime).getTime()) return null;
+  assertSchedulable(date, startTime);
+  const clash = 'Another date of this event is already at that time';
+  await assertFreeInSeries(eventSeriesId(event), date, startTime, event.id, clash);
+  const updated = await prisma.event.update({ where: { id: eventId }, data: { date, startTime } });
+  await notifyEventChange(
+    eventId,
+    `"${event.title}" has a new date`,
+    `It's now on ${formatEventWhen(updated.date, updated.startTime)}.`,
+    [event.creatorId],
+  );
+  return {
+    from: { date: ymd(event.date), startTime: hhmm(event.startTime) },
+    to: { date: ymd(updated.date), startTime: hhmm(updated.startTime) },
+  };
 }
 
 /**
@@ -421,22 +706,32 @@ export async function rateEvent(
 ) {
   const event = await prisma.event.findUnique({
     where: { id: eventId },
-    select: { id: true, creatorId: true, date: true, startTime: true },
+    select: { id: true, parentEventId: true, creatorId: true, date: true, startTime: true },
   });
   if (!event) throw ApiError.notFound('Event not found');
   const attendance = await prisma.eventAttendee.findFirst({ where: { eventId, userId }, select: { status: true } });
   const blocker = eventReviewBlocker(event, userId, attendance);
   if (blocker) throw event.creatorId === userId ? ApiError.forbidden(blocker) : ApiError.badRequest(blocker);
 
-  const existing = await prisma.eventRating.findFirst({ where: { eventId, userId } });
-  if (existing) {
-    return prisma.eventRating.update({
-      where: { id: existing.id },
-      data: { rating: data.rating, review: data.review ?? null },
+  // One review per person per series (BUG-121): reviewing another date of it updates that
+  // review, now tagged with this date, so regulars don't outweigh everyone else. Reviews of one
+  // series take turns, so a double tap can't add a second one.
+  const seriesId = eventSeriesId(event);
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM events WHERE id = ${seriesId} FOR UPDATE`;
+    const existing = await tx.eventRating.findFirst({
+      where: { parentEventId: seriesId, userId },
+      orderBy: { id: 'desc' },
     });
-  }
-  return prisma.eventRating.create({
-    data: { eventId, userId, rating: data.rating, review: data.review ?? null },
+    if (existing) {
+      return tx.eventRating.update({
+        where: { id: existing.id },
+        data: { eventId, rating: data.rating, review: data.review ?? null },
+      });
+    }
+    return tx.eventRating.create({
+      data: { eventId, parentEventId: seriesId, userId, rating: data.rating, review: data.review ?? null },
+    });
   });
 }
 
@@ -462,7 +757,7 @@ export async function myEvents(userId: number) {
       include: eventCardInclude,
     }),
   ]);
-  const ratings = await eventRatingMap([...hosted, ...attending].map((e) => e.id));
+  const ratings = await eventRatingMap([...hosted, ...attending]);
   const enrich = async (items: typeof hosted) =>
     (await withViewerEventState(items, userId)).map((e) => ({
       ...e,
@@ -1221,7 +1516,7 @@ export async function getServiceProvider(id: number, callerId?: number) {
     ...attending.filter((e) => !hostedIds.has(e.id)).map((e) => ({ ...e, relation: 'attending' as const })),
   ];
   const [eventRatings, eventRowsWithState] = await Promise.all([
-    eventRatingMap(eventRows.map((e) => e.id)),
+    eventRatingMap(eventRows),
     callerId != null ? withViewerEventState(eventRows, callerId) : eventRows,
   ]);
   const events = eventRowsWithState.map((e) => ({ ...e, ratingAvg: eventRatings.get(e.id)?.avg ?? null }));

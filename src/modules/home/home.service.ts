@@ -306,7 +306,7 @@ export async function getHomeFeed(userId: number, opts: { scope?: HomeScope; are
 
   // Same rating lookups the Discover lists use, so a card shows the same stars on both.
   const [workshopRatings, spRatings, workshopsWithState] = await Promise.all([
-    eventRatingMap(workshops.map((e) => e.id)),
+    eventRatingMap(workshops),
     spRatingMap(serviceProviders.map((p) => p.id)),
     withViewerEventState(workshops, userId),
   ]);

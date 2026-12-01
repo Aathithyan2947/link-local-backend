@@ -104,6 +104,13 @@ const createEventSchema = eventFields.superRefine((d, ctx) => {
   checkEvent(d, ctx);
 });
 const updateEventSchema = eventFields.partial().superRefine(checkEvent);
+/** A child event takes only what may differ from its main event (BUG-121); other keys are dropped. */
+const cloneEventSchema = eventFields
+  .pick({ date: true, startTime: true, audience: true, isPaid: true, price: true })
+  .superRefine((d, ctx) => {
+    if (!d.startTime) ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'Pick a start time' });
+    requirePriceWhenPaid(d, ctx, 'event');
+  });
 
 // ── Events ───────────────────────────────────────────────────
 export const eventsRouter = Router();
@@ -128,6 +135,15 @@ eventsRouter.post(
   requireAddressProof('host an event'),
   validate({ body: createEventSchema }),
   asyncHandler(async (req, res) => ok(res, await service.createEvent(req.auth!.sub, req.body), 201)),
+);
+eventsRouter.post(
+  '/:id/clone',
+  authenticate('user'),
+  requireAddressProof('host an event'),
+  validate({ body: cloneEventSchema }),
+  asyncHandler(async (req, res) =>
+    ok(res, await service.cloneEvent(Number(req.params.id), req.auth!.sub, req.body), 201),
+  ),
 );
 eventsRouter.get(
   '/:id',

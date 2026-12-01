@@ -1261,6 +1261,8 @@ model Event {
   deletionRequests EventDeletionRequest[]
   referrals        Referral[]
 
+  // A series is a main event and its child events (cloned by the host, BUG-121).
+  @@index([parentEventId])
   @@map("events")
 }
 
@@ -1301,6 +1303,10 @@ model EventRating {
   parentEvent Event? @relation("EventRatingParent", fields: [parentEventId], references: [id])
   user        User   @relation(fields: [userId], references: [id])
 
+  // `parentEventId` is the series' main event (its own id for a main event): reviews add up
+  // across the series.
+  @@index([eventId])
+  @@index([parentEventId])
   @@map("event_ratings")
 }
 

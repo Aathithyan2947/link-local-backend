@@ -8,6 +8,7 @@ export type NotificationType =
   | 'event_invite'
   | 'group_invite'
   | 'event_reminder'
+  | 'event_update'
   | 'payment'
   | 'referral'
   | 'order_update'

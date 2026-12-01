@@ -35,6 +35,18 @@ export function eventEndsAt(date: Date, startTime: Date | null, durationMinutes?
   return new Date(eventStartsAt(nextDay, null).getTime() - 1);
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "Sat, 12 Dec 2026 at 6:00 pm": an event's wall-clock date and time, for messages. */
+export function formatEventWhen(date: Date, startTime: Date | null): string {
+  const day = `${WEEKDAYS[date.getUTCDay()]}, ${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
+  if (!startTime) return day;
+  const h = startTime.getUTCHours();
+  const m = String(startTime.getUTCMinutes()).padStart(2, '0');
+  return `${day} at ${h % 12 || 12}:${m} ${h < 12 ? 'am' : 'pm'}`;
+}
+
 export function hasEventEnded(event: { date: Date; startTime: Date | null; durationMinutes?: number | null }): boolean {
   return eventEndsAt(event.date, event.startTime, event.durationMinutes) <= new Date();
 }

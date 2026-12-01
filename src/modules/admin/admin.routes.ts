@@ -7,6 +7,7 @@ import { ok, paginated } from '../../utils/http.js';
 import { paginationSchema } from '../../utils/pagination.js';
 import { ApiError } from '../../utils/ApiError.js';
 import * as service from './admin.service.js';
+import { rescheduleEvent } from '../discovery/discovery.service.js';
 import { writeAudit } from './audit.js';
 
 export const adminRouter = Router();
@@ -142,6 +143,24 @@ adminRouter.get(
     const q = getValidatedQuery<z.infer<typeof listQuery>>(req);
     const { items, meta } = await service.listEventsAdmin(q);
     paginated(res, items, meta);
+  }),
+);
+
+// Moves an event's date and time, also after people joined (the host can't then, BUG-121).
+const rescheduleSchema = z.object({
+  date: z.string().refine((v) => !Number.isNaN(new Date(v).getTime()), 'Enter a valid date'),
+  startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, 'Pick a start time'),
+});
+
+adminRouter.patch(
+  '/events/:id/schedule',
+  admin,
+  validate({ body: rescheduleSchema }),
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const change = await rescheduleEvent(id, req.body);
+    if (change) await writeAudit(req.auth!.sub, 'reschedule_event', 'event', id, change);
+    ok(res, { changed: change != null, ...change });
   }),
 );
 

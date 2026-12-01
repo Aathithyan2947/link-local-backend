@@ -300,7 +300,9 @@ export async function listEventsAdmin(params: PaginationParams & { q?: string })
       ...toPrismaPagination(params),
       include: {
         creator: { select: { profile: { select: { name: true } } } },
-        _count: { select: { attendees: true } },
+        // A child event's main event, and a main event's number of child events (BUG-121).
+        parentEvent: { select: { id: true, title: true } },
+        _count: { select: { attendees: true, clones: true } },
       },
     }),
     prisma.event.count({ where }),
