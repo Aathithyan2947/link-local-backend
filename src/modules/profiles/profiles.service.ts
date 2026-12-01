@@ -11,7 +11,7 @@ import { getCustomFieldsForProfile } from '../../lib/customFields.js';
 import { advancePercentError, isAdvancePercentField } from '../../lib/advancePayment.js';
 import { isTravelDistanceField, travelDistanceError } from './profiles.schema.js';
 import { hashPassword, verifyPassword } from '../../utils/password.js';
-import { creditReferralOnRegistration } from '../referrals/referrals.service.js';
+import { recordReferralSignUp } from '../referrals/referrals.service.js';
 import { audienceWhere, memberPlace } from '../../lib/audience.js';
 import type { Prisma } from '@prisma/client';
 import type { z } from 'zod';
@@ -274,14 +274,14 @@ export async function setReferral(userId: number, input: { referralCode?: string
 
   if (referrerId != null) {
     // Set the referrer only while none is set, in one statement, so a double tap or a retry
-    // credits the points once.
+    // records the referral once (the points follow when this member is verified).
     const claimed = await prisma.user.updateMany({
       where: { id: userId, referredBy: null },
       data: { referredBy: referrerId },
     });
     if (claimed.count === 1) {
       const me = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { mobile: true } });
-      await creditReferralOnRegistration(referrerId, { id: userId, mobile: me.mobile });
+      await recordReferralSignUp(referrerId, { id: userId, mobile: me.mobile });
     } else {
       // Lost a race to a request with a different code.
       const me = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { referredBy: true } });

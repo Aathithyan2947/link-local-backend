@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { creditVerifiedReferrals } from '../referrals/referrals.service.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { buildMeta, type PaginationParams, toPrismaPagination } from '../../utils/pagination.js';
 import { distanceKm, isInCityArea } from '../../lib/cityArea.js';
@@ -500,6 +501,8 @@ export async function reviewAddressDoc(docId: number, status: 'approved' | 'reje
       where: { id: { in: userIds } },
       data: { isVerified: approvedCount > 0 },
     });
+    // Verified members' referrers earn their points.
+    if (approvedCount > 0) await creditVerifiedReferrals(userIds);
   }
   return doc;
 }

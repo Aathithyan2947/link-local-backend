@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { creditVerifiedReferrals } from '../referrals/referrals.service.js';
 import { buildMeta, type PaginationParams, toPrismaPagination } from '../../utils/pagination.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { hashPassword } from '../../utils/password.js';
@@ -143,11 +144,14 @@ export async function getMemberDetail(userId: number) {
 }
 
 export async function setMemberStatus(userId: number, patch: { isActive?: boolean; isBlocked?: boolean; isVerified?: boolean }) {
-  return prisma.user.update({
+  const member = await prisma.user.update({
     where: { id: userId },
     data: patch,
     select: { id: true, isActive: true, isBlocked: true, isVerified: true },
   });
+  // A verified member's referrer earns their points.
+  if (patch.isVerified === true) await creditVerifiedReferrals([userId]);
+  return member;
 }
 
 // ── Profile verification queue ───────────────────────────────
@@ -234,6 +238,8 @@ export async function reviewVerification(
     where: { id: userId },
     data: { isVerified: status === 'approved' },
   });
+  // A verified member's referrer earns their points.
+  if (status === 'approved') await creditVerifiedReferrals([userId]);
   return { userId, status };
 }
 

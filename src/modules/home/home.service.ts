@@ -4,7 +4,7 @@ import { providerLocationInclude, viewerCoords, withPublicLocation } from '../..
 import { todayInIndia, withViewerEventState } from '../../lib/eventTiming.js';
 import { eventRatingMap, spRatingMap } from '../../lib/ratings.js';
 import { visibleMembersWhere } from '../members/members.service.js';
-import { POINTS_PER_REFERRAL } from '../referrals/referrals.service.js';
+import { pointsPerReferralFor } from '../referrals/referrals.service.js';
 import { audienceWhere } from '../../lib/audience.js';
 // Circular with feed.service, which imports this module's scope helpers — safe because both
 // sides only call each other's functions at request time, never while loading.
@@ -311,12 +311,15 @@ export async function getHomeFeed(userId: number, opts: { scope?: HomeScope; are
     withViewerEventState(workshops, userId),
   ]);
 
+  // What a referral earns this member now: set per city in the admin portal.
+  const pointsPerReferral = await pointsPerReferralFor(userId);
+
   return {
     city,
     stats: { members: memberCount, serviceProviders: spCount, events: workshopCount },
     referral: {
-      pointsPerReferral: POINTS_PER_REFERRAL,
-      message: `Earn ₹${POINTS_PER_REFERRAL} for every friend you refer`,
+      pointsPerReferral,
+      message: `Earn ${pointsPerReferral} points for every friend you refer`,
       balance: stats?.referralPointsBalance ?? 0,
     },
     // Names the location every section is filtered by (see scopeLabel).

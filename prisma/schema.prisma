@@ -281,9 +281,11 @@ model Freebie {
   @@map("freebies")
 }
 
+/// Points a referral earns, set by a super admin per city; a row without a city is the default
+/// for every other city. A change adds a row and switches the previous one off (history).
 model CityReferralPoint {
   id                 Int       @id @default(autoincrement())
-  cityId             Int       @map("city_id")
+  cityId             Int?      @map("city_id")
   pointsPerReferral  Int       @map("points_per_referral")
   bonusPointsNewCity Int       @default(0) @map("bonus_points_new_city")
   isActive           Boolean   @default(true) @map("is_active")
@@ -291,7 +293,8 @@ model CityReferralPoint {
   createdBy          Int?      @map("created_by")
   createdAt          DateTime  @default(now()) @map("created_at")
 
-  city    City   @relation(fields: [cityId], references: [id])
+  // Restrict, as before: set-null would turn a deleted city's setting into the default.
+  city    City?  @relation(fields: [cityId], references: [id], onDelete: Restrict)
   creator Admin? @relation(fields: [createdBy], references: [id])
 
   @@map("city_referral_points")

@@ -8,6 +8,7 @@ import { paginationSchema } from '../../utils/pagination.js';
 import { ApiError } from '../../utils/ApiError.js';
 import * as service from './admin.service.js';
 import { rescheduleEvent } from '../discovery/discovery.service.js';
+import { referralPointsSettings, setReferralPoints } from '../referrals/referrals.service.js';
 import { writeAudit } from './audit.js';
 
 export const adminRouter = Router();
@@ -246,5 +247,36 @@ adminRouter.patch(
     const updated = await service.updateAdmin(id, req.body);
     await writeAudit(req.auth!.sub, 'update_admin', 'admin', id);
     ok(res, updated);
+  }),
+);
+
+// ── Referral points (super admin) ────────────────────────────
+// What a referral earns, per city and for all cities (decided 2026-11-30).
+const pointsMsg = 'Points must be a whole number from 0 to 10,000';
+const referralPointsSchema = z.object({
+  // null: the default for all cities.
+  cityId: z.number().int().positive().nullable(),
+  // null: the city goes back to the default.
+  points: z.number().int(pointsMsg).min(0, pointsMsg).max(10_000, pointsMsg).nullable(),
+});
+
+adminRouter.get(
+  '/referral-points',
+  ...superAdmin,
+  asyncHandler(async (_req, res) => ok(res, await referralPointsSettings())),
+);
+
+adminRouter.put(
+  '/referral-points',
+  ...superAdmin,
+  validate({ body: referralPointsSchema }),
+  asyncHandler(async (req, res) => {
+    const { cityId, points } = req.body as z.infer<typeof referralPointsSchema>;
+    const change = await setReferralPoints(req.auth!.sub, cityId, points);
+    if (change.changed) {
+      const entity = cityId == null ? 'all_cities' : 'city';
+      await writeAudit(req.auth!.sub, 'set_referral_points', entity, cityId ?? undefined, { from: change.from, to: change.to });
+    }
+    ok(res, await referralPointsSettings());
   }),
 );
