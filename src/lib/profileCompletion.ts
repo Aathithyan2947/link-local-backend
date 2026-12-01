@@ -103,7 +103,7 @@ export async function computeCompletion(profileId: number): Promise<ProfileCompl
   ];
   if (isProvider) {
     items.push(
-      { key: 'services', label: 'Services', done: profile._count.serviceTypes > 0 },
+      { key: 'services', label: 'Service', done: profile._count.serviceTypes > 0 },
       {
         key: 'businessDetails',
         label: 'Business details',

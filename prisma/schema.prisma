@@ -856,7 +856,22 @@ model ProfileServiceType {
   profile     Profile            @relation(fields: [profileId], references: [id])
   subcategory ServiceSubcategory @relation(fields: [subcategoryId], references: [id])
 
+  /// A provider offers one service (BUG-077/107).
+  @@unique([profileId])
   @@map("profile_service_types")
+}
+
+/// Services taken off providers when each was limited to one (BUG-077/107, 2026-11-24): every
+/// service after the first one they picked. Kept so they can be restored; nothing reads it.
+model ProfileServiceTypeArchive {
+  id            Int      @id
+  profileId     Int      @map("profile_id")
+  subcategoryId Int      @map("subcategory_id")
+  serviceNature String   @map("service_nature")
+  frequency     String?
+  archivedAt    DateTime @default(now()) @map("archived_at")
+
+  @@map("profile_service_types_archive")
 }
 
 model ProfileMedia {

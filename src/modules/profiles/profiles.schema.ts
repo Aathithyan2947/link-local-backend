@@ -116,10 +116,12 @@ export const customFieldsSchema = z.object({
   values: z.array(z.object({ fieldId: z.number().int(), value: z.string() })).default([]),
 });
 
+// A provider's one service (BUG-077/107): one id, or one free-text "Other" to flag for admin
+// approval. Lists stay so older app builds keep working; the service refuses more than one.
 export const serviceTypesSchema = z.object({
   subcategoryIds: z.array(z.number().int()).default([]),
-  // Free-text "Other" services to flag for admin approval. categoryId is optional — when
-  // omitted (a single global "Other"), it's filed under a fallback "Other" category.
+  // categoryId is optional — when omitted (a single global "Other"), it's filed under a
+  // fallback "Other" category.
   customServices: z
     .array(
       z.object({

@@ -13,6 +13,7 @@ import { isTravelDistanceField, travelDistanceError } from './profiles.schema.js
 import { hashPassword, verifyPassword } from '../../utils/password.js';
 import { creditReferralOnRegistration } from '../referrals/referrals.service.js';
 import { audienceWhere, memberPlace } from '../../lib/audience.js';
+import type { Prisma } from '@prisma/client';
 import type { z } from 'zod';
 import type {
   aboutSchema,
@@ -615,65 +616,100 @@ export async function suggestOfferHelp(userId: number) {
   return { suggestion };
 }
 
-// ── Service types (with custom "Other" → pending master) ─────
+// ── Service (one per provider; a custom "Other" → pending master) ─────
+/** Steps whose questions mean the same whichever service asks them (BUG-099). */
+const SHARED_STEPS = ['basic_details', 'travel', 'delivery'];
+
+/** Same question: step, name (ignoring case, spacing, ":" and "*"), type and options, as the app merges them. */
+type QuestionShape = { category: string; fieldName: string; fieldType: string; fieldOptions: string | null };
+const questionKey = (f: QuestionShape) =>
+  [f.category, f.fieldName.toLowerCase().replace(/[\s:*]+/g, ' ').trim(), f.fieldType, (f.fieldOptions ?? '').trim()].join('|');
+
+/**
+ * Fills the new service's blank shared questions from answers the provider already gave for
+ * another service — the one they're leaving first, then the most recent — so their name, phone
+ * and the like aren't asked again. Payment and Service Type answers stay per service.
+ */
+async function carrySharedAnswers(tx: Prisma.TransactionClient, profileId: number, subcategoryId: number, leaving: number[]) {
+  const wanted = await tx.serviceSubcategoryField.findMany({
+    where: { subcategoryId, category: { in: SHARED_STEPS }, isActive: true },
+    select: { id: true, category: true, fieldName: true, fieldType: true, fieldOptions: true },
+  });
+  if (!wanted.length) return;
+  const answers = await tx.spProfileCustomField.findMany({
+    where: { profileId, field: { category: { in: SHARED_STEPS } } },
+    select: {
+      id: true,
+      fieldId: true,
+      fieldValue: true,
+      field: { select: { subcategoryId: true, category: true, fieldName: true, fieldType: true, fieldOptions: true } },
+    },
+  });
+  const wantedIds = new Set(wanted.map((f) => f.id));
+  const answered = new Set(answers.filter((a) => wantedIds.has(a.fieldId) && a.fieldValue.trim()).map((a) => a.fieldId));
+  const given = new Map<string, string>();
+  answers
+    .filter((a) => a.field.subcategoryId !== subcategoryId && a.fieldValue.trim())
+    .sort((a, b) => Number(leaving.includes(b.field.subcategoryId)) - Number(leaving.includes(a.field.subcategoryId)) || b.id - a.id)
+    .forEach((a) => given.has(questionKey(a.field)) || given.set(questionKey(a.field), a.fieldValue));
+
+  const fill = wanted.filter((f) => !answered.has(f.id) && given.has(questionKey(f)));
+  if (!fill.length) return;
+  await tx.spProfileCustomField.deleteMany({ where: { profileId, fieldId: { in: fill.map((f) => f.id) } } }); // blank ones
+  await tx.spProfileCustomField.createMany({
+    data: fill.map((f) => ({ profileId, fieldId: f.id, fieldValue: given.get(questionKey(f))! })),
+  });
+}
+
+/**
+ * Sets the provider's one service (BUG-077/107): a service from the list, or one "Other" name
+ * that waits for admin approval. Switching keeps the old service's answers, so switching back
+ * brings them back.
+ */
 export async function setServiceTypes(userId: number, input: z.infer<typeof serviceTypesSchema>) {
   const profile = await requireProfile(userId);
-  const ids = [...input.subcategoryIds];
-  if (!ids.length && !input.customServices?.length) {
-    throw ApiError.badRequest('Select at least one service you offer');
-  }
+  const ids = Array.from(new Set(input.subcategoryIds));
+  const customs = input.customServices ?? [];
+  if (ids.length + customs.length === 0) throw ApiError.badRequest('Select the service you offer');
+  if (ids.length + customs.length > 1) throw ApiError.badRequest('You can offer one service. Select just one.');
 
-  // Approved services, plus a pending "Other" this provider already has: My Services re-sends
-  // those (BUG-096), and they aren't in the picker until an admin approves them.
+  const current = (
+    await prisma.profileServiceType.findMany({ where: { profileId: profile.id }, select: { subcategoryId: true } })
+  ).map((c) => c.subcategoryId);
+
+  let subcategoryId: number;
   if (ids.length) {
-    const current = await prisma.profileServiceType.findMany({
-      where: { profileId: profile.id },
-      select: { subcategoryId: true },
-    });
-    const allowed = await prisma.serviceSubcategory.findMany({
-      where: {
-        id: { in: ids },
-        OR: [{ isActive: true }, { id: { in: current.map((c) => c.subcategoryId) } }],
-      },
+    // An approved service, or the pending "Other" this provider already has: My Service re-sends
+    // it (BUG-096), and it isn't in the picker until an admin approves it.
+    const allowed = await prisma.serviceSubcategory.findFirst({
+      where: { id: ids[0], OR: [{ isActive: true }, { id: { in: current } }] },
       select: { id: true },
     });
-    if (allowed.length !== new Set(ids).size) throw ApiError.badRequest('One of the selected services is not available');
-  }
-
-  // Lazily resolve a fallback "Other" category for custom services without a categoryId.
-  let otherCategoryId: number | undefined;
-  const getOtherCategory = async () => {
-    if (otherCategoryId) return otherCategoryId;
-    const cat =
-      (await prisma.serviceCategory.findFirst({ where: { name: 'Other' } })) ??
-      (await prisma.serviceCategory.create({ data: { name: 'Other' } }));
-    otherCategoryId = cat.id;
-    return otherCategoryId;
-  };
-
-  for (const custom of input.customServices ?? []) {
-    const categoryId = custom.categoryId ?? (await getOtherCategory());
-    const existing = await prisma.serviceSubcategory.findFirst({
-      where: { categoryId, name: custom.name },
-    });
+    if (!allowed) throw ApiError.badRequest('This service is not available');
+    subcategoryId = allowed.id;
+  } else {
+    // A custom service without a categoryId is filed under a fallback "Other" category.
+    const custom = customs[0];
+    const categoryId =
+      custom.categoryId ??
+      ((await prisma.serviceCategory.findFirst({ where: { name: 'Other' } })) ??
+        (await prisma.serviceCategory.create({ data: { name: 'Other' } }))).id;
     const sub =
-      existing ??
+      (await prisma.serviceSubcategory.findFirst({ where: { categoryId, name: custom.name } })) ??
       (await prisma.serviceSubcategory.create({
         data: { categoryId, name: custom.name, isActive: false }, // pending admin approval
       }));
-    ids.push(sub.id);
+    subcategoryId = sub.id;
   }
 
-  await prisma.$transaction([
-    prisma.profileServiceType.deleteMany({ where: { profileId: profile.id } }),
-    prisma.profileServiceType.createMany({
-      data: Array.from(new Set(ids)).map((subcategoryId) => ({
-        profileId: profile.id,
-        subcategoryId,
-        serviceNature: 'recurring',
-      })),
-    }),
-  ]);
+  await prisma.$transaction(async (tx) => {
+    // Saves for one provider take turns (a double tap), so they don't collide on the
+    // one-service rule; the last one wins, as before.
+    await tx.$queryRaw`SELECT id FROM profiles WHERE id = ${profile.id} FOR UPDATE`;
+    await tx.profileServiceType.deleteMany({ where: { profileId: profile.id } });
+    await tx.profileServiceType.create({ data: { profileId: profile.id, subcategoryId, serviceNature: 'recurring' } });
+    if (!current.includes(subcategoryId)) await carrySharedAnswers(tx, profile.id, subcategoryId, current);
+  });
   await recomputeCompletion(profile.id);
   return prisma.profileServiceType.findMany({
     where: { profileId: profile.id },

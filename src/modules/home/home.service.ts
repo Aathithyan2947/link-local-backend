@@ -193,6 +193,8 @@ async function countByService(userId: number, spWhere: Record<string, unknown>, 
       // but as a browse shortcut it says nothing, and it outranks named services often enough
       // to take one of the three visible slots.
       NOT: { subcategory: { name: { in: ['Other', 'Others'] } } },
+      // A custom service still waiting for admin approval isn't a shortcut anyone can browse.
+      subcategory: { isActive: true },
     },
     _count: { profileId: true },
     orderBy: { _count: { profileId: 'desc' } },
