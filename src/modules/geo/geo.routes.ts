@@ -57,7 +57,12 @@ geoRouter.get(
   placesLimiter,
   validate({ query: autocompleteSchema }),
   asyncHandler(async (req, res) => {
-    const query = getValidatedQuery<{ q: string; sessionToken: string; cityId: number }>(req);
+    const query = getValidatedQuery<{
+      q: string;
+      sessionToken: string;
+      purpose: 'address' | 'venue';
+      cityId?: number;
+    }>(req);
     ok(res, await service.autocompletePlaces(query));
   }),
 );

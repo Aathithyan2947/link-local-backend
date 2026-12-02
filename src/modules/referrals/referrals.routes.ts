@@ -35,7 +35,8 @@ export const inviteSchema = z.object({
     (v) => (typeof v === 'string' ? normalizeIndianMobile(v) : v),
     z.string().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit mobile number').optional(),
   ),
-  channel: z.enum(['whatsapp', 'sms', 'other']).optional(),
+  // 'copy': the code was copied, to paste into any app (BUG-127).
+  channel: z.enum(['whatsapp', 'sms', 'other', 'copy']).optional(),
 });
 
 referralsRouter.get('/mine', auth, asyncHandler(async (req, res) => ok(res, await service.myReferrals(req.auth!.sub))));

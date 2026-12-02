@@ -8,6 +8,7 @@ import {
   withPublicLocation,
 } from '../../lib/providerLocation.js';
 import {
+  eventEndsAt,
   eventStartsAt,
   formatEventWhen,
   hasEventEnded,
@@ -98,18 +99,38 @@ export async function listEvents(
   };
   if (params.q) where.title = { contains: params.q, mode: 'insensitive' };
 
-  const [items, total] = await Promise.all([
-    prisma.event.findMany({
-      where,
-      orderBy: { date: 'asc' },
-      include: {
-        creator: { select: { id: true, profile: { select: { name: true, photoUrl: true } } } },
-        _count: { select: { attendees: true } },
-      },
-      ...toPrismaPagination(params),
-    }),
-    prisma.event.count({ where }),
-  ]);
+  // Events still to come or under way first, the soonest start first; finished ones after,
+  // the most recent first (BUG-123: past events used to fill the top, and the app reads only
+  // the first page). "Finished" is the start plus its duration in India time, which the
+  // database can't sort on, so the matching events are ordered here and one page is loaded.
+  // Fine at a city's scale; a stored end time would let the database do it.
+  const timings = await prisma.event.findMany({
+    where,
+    select: { id: true, date: true, startTime: true, durationMinutes: true },
+  });
+  const now = Date.now();
+  const ordered = timings
+    .map((e) => ({
+      id: e.id,
+      startsAt: eventStartsAt(e.date, e.startTime).getTime(),
+      ended: eventEndsAt(e.date, e.startTime, e.durationMinutes).getTime() <= now,
+    }))
+    .sort((a, b) => {
+      if (a.ended !== b.ended) return a.ended ? 1 : -1;
+      return (a.ended ? b.startsAt - a.startsAt : a.startsAt - b.startsAt) || a.id - b.id;
+    });
+  const { skip, take } = toPrismaPagination(params);
+  const pageIds = ordered.slice(skip, skip + take).map((e) => e.id);
+  const rows = await prisma.event.findMany({
+    where: { id: { in: pageIds } },
+    include: {
+      creator: { select: { id: true, profile: { select: { name: true, photoUrl: true } } } },
+      _count: { select: { attendees: true } },
+    },
+  });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const items = pageIds.flatMap((id) => byId.get(id) ?? []);
+  const total = ordered.length;
   const [ratings, withState] = await Promise.all([
     eventRatingMap(items),
     withViewerEventState(items, userId),
@@ -224,8 +245,12 @@ export async function getEvent(id: number, viewerId?: number) {
     isHost,
     hasStarted: hasEventStarted(event),
     hasEnded: hasEventEnded(event),
+    // When it starts and ends, so an open page can refresh itself then (BUG-125).
+    startsAt: eventStartsAt(event.date, event.startTime),
+    endsAt: eventEndsAt(event.date, event.startTime, event.durationMinutes),
     canReview: viewerId != null && eventReviewBlocker(event, viewerId, myAttendance) === null,
-    canJoin: !isHost && !hasEventStarted(event) && myAttendance?.status !== 'joined',
+    // Open to join until it ends, also while it runs (BUG-126); withdrawing stops at the start.
+    canJoin: !isHost && !hasEventEnded(event) && myAttendance?.status !== 'joined',
     isChild: event.parentEventId != null,
     mainEventId: seriesId,
     canCreateChild: isHost && event.isActive,
@@ -614,7 +639,8 @@ async function eventEntry(eventId: number, userId: number) {
   if (existing?.status === 'joined' || existing?.status === 'pending_approval') {
     return { event, existing, alreadyIn: true };
   }
-  if (hasEventStarted(event)) throw ApiError.badRequest('This event has already started');
+  // Open until it ends, also while it runs (BUG-126).
+  if (hasEventEnded(event)) throw ApiError.badRequest('This event has ended');
   if (event.maxAttendees && event._count.attendees >= event.maxAttendees) {
     throw ApiError.badRequest('This event is full');
   }

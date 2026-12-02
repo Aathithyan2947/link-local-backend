@@ -230,6 +230,9 @@ const PLACES_BASE = 'https://places.googleapis.com/v1';
 /** Bias radius for a city with no service area set. A bias, not a fence. */
 const BIAS_RADIUS_M = 30_000;
 
+/** An event's place is ranked near the host's city, never fenced to it (BUG-122). Google's maximum. */
+const VENUE_BIAS_RADIUS_M = 50_000;
+
 /** Place details barely change; a day keeps repeat picks free without holding them long. */
 const PLACE_CACHE_TTL_MS = 24 * 3_600_000;
 const PLACE_CACHE_MAX = 2_000;
@@ -343,6 +346,7 @@ function placesKey(): string | null {
  * to its service area, or, for a city without one, biased to its localities.
  * The app still checks the picked place's exact position, since a suggestion
  * can pass the restriction while the place itself sits just outside.
+ * For an event's place (`venue`), anywhere in India, nearest the host's city first.
  *
  * Never throws: an empty list lets the app fall back to the curated results
  * and the map pin, which is better than an error in the middle of sign-up.
@@ -350,24 +354,34 @@ function placesKey(): string | null {
 export async function autocompletePlaces(input: {
   q: string;
   sessionToken: string;
-  cityId: number;
+  purpose?: 'address' | 'venue';
+  cityId?: number;
 }): Promise<PlaceSuggestion[]> {
-  const city = await prisma.city.findUnique({ where: { id: input.cityId } });
-  if (!city) return [];
-  const area = cityArea(city);
+  const venue = input.purpose === 'venue';
+  const city = input.cityId != null ? await prisma.city.findUnique({ where: { id: input.cityId } }) : null;
+  if (!city && !venue) return [];
+  const area = city ? cityArea(city) : null;
 
   const apiKey = placesKey();
   if (!apiKey) return [];
 
   let placement: Record<string, unknown> = {};
-  if (area) {
+  if (venue) {
+    // An event can be held anywhere ("Vasai" from Mumbai): ranked near the host's city, in India.
+    const centre = area
+      ? { latitude: area.latitude, longitude: area.longitude }
+      : city
+        ? await localitiesCentre(city.id)
+        : null;
+    if (centre) placement = { locationBias: { circle: { center: centre, radius: VENUE_BIAS_RADIUS_M } } };
+  } else if (area) {
     const circle = {
       center: { latitude: area.latitude, longitude: area.longitude },
       radius: Math.min(area.radiusKm * 1000, 50_000), // Google's maximum
     };
     placement = { locationRestriction: { circle } };
   } else {
-    const centre = await localitiesCentre(input.cityId);
+    const centre = await localitiesCentre(city!.id);
     if (centre) placement = { locationBias: { circle: { center: centre, radius: BIAS_RADIUS_M } } };
   }
 
@@ -401,7 +415,8 @@ export async function autocompletePlaces(input: {
           ]
         : [],
     );
-    return await withoutRejectedBuildings(input.cityId, suggestions);
+    // Buildings rejected in the Address Master are left out of addresses, not event places.
+    return venue ? suggestions : await withoutRejectedBuildings(city!.id, suggestions);
   } catch (err) {
     logger.error({ err }, 'Google autocomplete call failed');
     return [];

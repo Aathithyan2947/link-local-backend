@@ -2,7 +2,7 @@ import { prisma } from '../../lib/prisma.js';
 import { bumpUserStats } from '../../lib/stats.js';
 import { logger } from '../../lib/logger.js';
 import { emitNotification } from '../../lib/notify.js';
-import { todayInIndia } from '../../lib/eventTiming.js';
+import { eventStartsAt, todayInIndia } from '../../lib/eventTiming.js';
 import { ApiError } from '../../utils/ApiError.js';
 
 /**
@@ -18,6 +18,9 @@ export const DAILY_REFERRAL_LIMIT = 500;
 const SIGNED_UP = 'partial_registration';
 /** Verified: the referrer has earned the points. */
 const VERIFIED = 'complete_registration';
+
+/** When today began in India: the day a share is counted in. */
+const startOfIndiaDay = () => eventStartsAt(todayInIndia(), null);
 
 /**
  * Points a referral earns [referrerId] now: their city's setting, else the one for all cities.
@@ -41,9 +44,10 @@ export async function pointsPerReferralFor(referrerId: number): Promise<number> 
 export async function myReferrals(userId: number) {
   const [user, invitedCount, registeredCount, stats, cap, referred, pointsPerReferral] = await Promise.all([
     prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { referralCode: true } }),
-    // Invites shared from the app (BUG-050: whether a message was then sent can't be known).
-    // Someone who typed the code without an invite isn't one.
-    prisma.referral.count({ where: { referrerId: userId, sharingChannel: { not: null } } }),
+    // Invites shared, any way (BUG-050: whether a message was then sent can't be known), and
+    // friends who joined with the code: they got it somehow, so this never reads below
+    // Registered (BUG-127).
+    prisma.referral.count({ where: { referrerId: userId } }),
     prisma.referral.count({ where: { referrerId: userId, status: { in: [SIGNED_UP, VERIFIED] } } }),
     prisma.userStats.findUnique({ where: { userId }, select: { referralPointsBalance: true } }),
     prisma.referralDailyCap.findUnique({ where: { userId_capDate: { userId, capDate: todayInIndia() } } }),
@@ -82,6 +86,16 @@ export async function sendInvite(
   userId: number,
   input: { name?: string; phone?: string; channel?: string },
 ) {
+  // Copying the code again the same day is one share (BUG-127), so tapping Copy twice
+  // doesn't count twice (BUG-050).
+  if (input.channel === 'copy' && !input.phone) {
+    const copiedToday = await prisma.referral.findFirst({
+      where: { referrerId: userId, sharingChannel: 'copy', referredPhone: null, createdAt: { gte: startOfIndiaDay() } },
+      orderBy: { id: 'desc' },
+    });
+    if (copiedToday) return copiedToday;
+  }
+
   // Inviting a number again refreshes that invite (BUG-050): no second row, and today's
   // limit isn't used again.
   if (input.phone) {
@@ -126,10 +140,11 @@ export async function sendInvite(
 
 /**
  * Records a sign-up with [referrerId]'s code (at registration, or the code added at "Verify your
- * Address"). Matches a pending "sent" invite by phone if one exists (so a tracked invite moves
- * on), otherwise records the sign-up directly, even without an invite. The referrer earns the
- * points once the new member is verified (`creditVerifiedReferrals`), not now: a second SIM
- * mustn't be enough to earn them (decided 2026-11-30).
+ * Address"). It moves on the invite sent to their number if there is one, else the latest
+ * share without a number (Copy or "Share another way", BUG-127), so one share and the friend
+ * who came from it are one referral; otherwise the sign-up is recorded on its own. The
+ * referrer earns the points once the new member is verified (`creditVerifiedReferrals`), not
+ * now: a second SIM mustn't be enough to earn them (decided 2026-11-30).
  * Best-effort: referral bookkeeping must never block registration.
  */
 export async function recordReferralSignUp(
@@ -137,17 +152,24 @@ export async function recordReferralSignUp(
   newUser: { id: number; mobile: string | null },
 ): Promise<void> {
   try {
-    const pending = newUser.mobile
-      ? await prisma.referral.findFirst({
-          where: { referrerId, referredPhone: newUser.mobile, status: 'sent' },
-          orderBy: { id: 'desc' },
-        })
-      : null;
+    const share =
+      (newUser.mobile
+        ? await prisma.referral.findFirst({
+            where: { referrerId, referredPhone: newUser.mobile, status: 'sent' },
+            orderBy: { id: 'desc' },
+          })
+        : null) ??
+      (await prisma.referral.findFirst({
+        where: { referrerId, referredPhone: null, referredUserId: null, status: 'sent' },
+        orderBy: { id: 'desc' },
+      }));
 
     const signedUp = { referredUserId: newUser.id, status: SIGNED_UP, registeredAt: new Date() };
-    if (pending) {
-      await prisma.referral.update({ where: { id: pending.id }, data: signedUp });
-    } else {
+    // Only one sign-up takes a share, so two friends joining at once make two referrals.
+    const took = share
+      ? await prisma.referral.updateMany({ where: { id: share.id, status: 'sent' }, data: signedUp })
+      : { count: 0 };
+    if (took.count === 0) {
       await prisma.referral.create({ data: { referrerId, ...signedUp } });
     }
     // Verified already (an admin got there before the code was added): earn the points now.
