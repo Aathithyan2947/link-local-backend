@@ -18,6 +18,9 @@ import { ok } from './utils/http.js';
 
 export function createApp() {
   const app = express();
+  // One proxy in front (the AWS load balancer, or Render's): take the client IP from its
+  // X-Forwarded-For, so rate limits count each user rather than the proxy.
+  app.set('trust proxy', 1);
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(
