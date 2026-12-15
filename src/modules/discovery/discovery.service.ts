@@ -688,33 +688,46 @@ export async function withdrawEvent(eventId: number, userId: number) {
   return prisma.eventAttendee.update({ where: { id: existing.id }, data: { status: 'withdrawn' } });
 }
 
-/** Pays for a paid event; the user becomes an attendee only once the charge succeeds. */
-export async function payForEvent(eventId: number, userId: number, couponCode?: string) {
+/** A payment that cleared, from the gateway (or the mock). */
+export interface ClearedPayment {
+  amount: number;
+  couponId?: number | null;
+  discount?: number;
+  transactionRef: string;
+  paidAt: Date;
+}
+
+/** What joining this paid event costs the user now (with their coupon), checking they can join. */
+export async function eventPaymentQuote(eventId: number, userId: number, couponCode?: string) {
   const { event, existing, alreadyIn } = await eventEntry(eventId, userId);
   if (!event.isPaid) throw ApiError.badRequest('This event is free');
   if (existing?.paymentStatus === 'paid') {
     throw ApiError.conflict(alreadyIn ? 'You have already paid for this event' : 'Already paid — join again for free');
   }
-
   const base = Number(event.price ?? 0);
   const coupon = await resolveCoupon(couponCode, base);
   const discount = coupon?.discount ?? 0;
-  const amount = Math.max(base - discount, 0);
+  return { amount: Math.max(base - discount, 0), couponId: coupon?.couponId ?? null, discount, title: event.title, mode: event.mode };
+}
 
-  const charge = mockCharge(amount); // MOCK gateway
+/** Records a cleared payment and admits the user, checking again that they still can (not full, not ended). */
+export async function recordEventPayment(eventId: number, userId: number, cleared: ClearedPayment) {
+  const { event, existing, alreadyIn } = await eventEntry(eventId, userId);
+  if (!event.isPaid) throw ApiError.badRequest('This event is free');
+  if (existing?.paymentStatus === 'paid') throw ApiError.conflict('You have already paid for this event');
   const payment = await prisma.eventPayment.create({
     data: {
       eventId,
       userId,
-      amount,
-      couponId: coupon?.couponId,
-      discountApplied: discount,
+      amount: cleared.amount,
+      couponId: cleared.couponId ?? undefined,
+      discountApplied: cleared.discount ?? 0,
       paymentStatus: 'paid',
-      transactionRef: charge.transactionRef,
-      paidAt: charge.paidAt,
+      transactionRef: cleared.transactionRef,
+      paidAt: cleared.paidAt,
     },
   });
-  if (coupon) await redeemCoupon(coupon.couponId, userId, 'event', payment.id);
+  if (cleared.couponId) await redeemCoupon(cleared.couponId, userId, 'event', payment.id);
 
   if (alreadyIn) {
     // Joined before payment was enforced: keep their place, now paid.
@@ -723,6 +736,13 @@ export async function payForEvent(eventId: number, userId: number, couponCode?: 
     await admitAttendee(event, userId, existing, 'paid');
   }
   return payment;
+}
+
+/** The mock gateway's one-step payment (PAYMENTS_MODE=mock; the current app's "Pay"). */
+export async function payForEvent(eventId: number, userId: number, couponCode?: string) {
+  const quote = await eventPaymentQuote(eventId, userId, couponCode);
+  const charge = mockCharge(quote.amount); // MOCK gateway
+  return recordEventPayment(eventId, userId, { ...quote, transactionRef: charge.transactionRef, paidAt: charge.paidAt });
 }
 
 export async function rateEvent(
@@ -1228,33 +1248,37 @@ async function adminExitGroup(groupId: number, userId: number, title: string, ne
   return { exited: true, closed: false, newAdminUserId };
 }
 
-/** Pays for a paid group; the user becomes a member only once the charge succeeds. */
-export async function payForGroup(groupId: number, userId: number, couponCode?: string) {
+/** What joining this paid group costs the user now (with their coupon), checking they can join. */
+export async function groupPaymentQuote(groupId: number, userId: number, couponCode?: string) {
   const { group, existing, alreadyIn } = await groupEntry(groupId, userId);
   if (!group.isPaid) throw ApiError.badRequest('This group is free');
   if (existing?.paymentStatus === 'paid') {
     throw ApiError.conflict(alreadyIn ? 'You have already paid for this group' : 'Already paid — join again for free');
   }
-
   const base = Number(group.price ?? 0);
   const coupon = await resolveCoupon(couponCode, base);
   const discount = coupon?.discount ?? 0;
-  const amount = Math.max(base - discount, 0);
+  return { amount: Math.max(base - discount, 0), couponId: coupon?.couponId ?? null, discount, title: group.title };
+}
 
-  const charge = mockCharge(amount); // MOCK gateway
+/** Records a cleared payment and admits the user, checking again that they still can (not full). */
+export async function recordGroupPayment(groupId: number, userId: number, cleared: ClearedPayment) {
+  const { group, existing, alreadyIn } = await groupEntry(groupId, userId);
+  if (!group.isPaid) throw ApiError.badRequest('This group is free');
+  if (existing?.paymentStatus === 'paid') throw ApiError.conflict('You have already paid for this group');
   const payment = await prisma.interestGroupPayment.create({
     data: {
       groupId,
       userId,
-      amount,
-      couponId: coupon?.couponId,
-      discountApplied: discount,
+      amount: cleared.amount,
+      couponId: cleared.couponId ?? undefined,
+      discountApplied: cleared.discount ?? 0,
       paymentStatus: 'paid',
-      transactionRef: charge.transactionRef,
-      paidAt: charge.paidAt,
+      transactionRef: cleared.transactionRef,
+      paidAt: cleared.paidAt,
     },
   });
-  if (coupon) await redeemCoupon(coupon.couponId, userId, 'group', payment.id);
+  if (cleared.couponId) await redeemCoupon(cleared.couponId, userId, 'group', payment.id);
 
   if (alreadyIn) {
     // Joined before payment was enforced: keep their place, now paid.
@@ -1263,6 +1287,13 @@ export async function payForGroup(groupId: number, userId: number, couponCode?: 
     await admitMember(group, userId, existing, 'paid');
   }
   return payment;
+}
+
+/** The mock gateway's one-step payment (PAYMENTS_MODE=mock; the current app's "Pay"). */
+export async function payForGroup(groupId: number, userId: number, couponCode?: string) {
+  const quote = await groupPaymentQuote(groupId, userId, couponCode);
+  const charge = mockCharge(quote.amount); // MOCK gateway
+  return recordGroupPayment(groupId, userId, { ...quote, transactionRef: charge.transactionRef, paidAt: charge.paidAt });
 }
 
 export async function rateGroup(

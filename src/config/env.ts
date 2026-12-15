@@ -32,9 +32,32 @@ const envSchema = z.object({
   // Set to "true" to return the OTP in the API response even in production
   // (for device testing against a hosted backend before SMS/email is wired up).
   EXPOSE_OTP: z.string().optional(),
+  // Payments: "mock" (no money moves; local, tests and the current tester builds) or "razorpay".
+  PAYMENTS_MODE: z.enum(['mock', 'razorpay']).default('mock'),
+  // Razorpay API keys (test or live) and the webhook secret set in the Razorpay dashboard.
+  RAZORPAY_KEY_ID: z.string().optional(),
+  RAZORPAY_KEY_SECRET: z.string().optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+  // Only changed by tests (a fake Razorpay).
+  RAZORPAY_API_BASE: z.string().url().default('https://api.razorpay.com/v1'),
+  // Payouts to providers, hosts and group owners: "off" (shares are only recorded) or "route"
+  // (Razorpay Route linked accounts and transfers; Razorpay has to enable Route on the account).
+  PAYOUTS_MODE: z.enum(['off', 'route']).default('off'),
+  // LinkLocal's cut of each payee's share, in percent, on top of the order platform fee.
+  PAYOUT_COMMISSION_PERCENT: z.coerce.number().min(0).max(50).default(0),
 });
 
 const parsed = envSchema.safeParse(process.env);
+
+if (
+  parsed.success &&
+  parsed.data.PAYMENTS_MODE === 'razorpay' &&
+  !(parsed.data.RAZORPAY_KEY_ID && parsed.data.RAZORPAY_KEY_SECRET && parsed.data.RAZORPAY_WEBHOOK_SECRET)
+) {
+  // eslint-disable-next-line no-console
+  console.error('❌ PAYMENTS_MODE=razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET');
+  process.exit(1);
+}
 
 if (!parsed.success) {
   // eslint-disable-next-line no-console

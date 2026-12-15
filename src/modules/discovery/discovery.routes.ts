@@ -6,6 +6,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ok, paginated } from '../../utils/http.js';
 import { paginationSchema } from '../../utils/pagination.js';
 import * as service from './discovery.service.js';
+import { mockPaymentsOnly } from '../payments/payments.routes.js';
 import { requireAddressProof } from '../../lib/addressProof.js';
 import { areaIdsQuery } from '../../lib/areaIds.js';
 import { AUDIENCES } from '../../lib/audience.js';
@@ -176,6 +177,7 @@ eventsRouter.post(
 eventsRouter.post(
   '/:id/pay',
   authenticate('user'),
+  mockPaymentsOnly,
   requireAddressProof('join an event'),
   validate({ body: paySchema }),
   asyncHandler(async (req, res) =>
@@ -291,6 +293,7 @@ groupsRouter.post(
 groupsRouter.post(
   '/:id/pay',
   authenticate('user'),
+  mockPaymentsOnly,
   requireAddressProof('join a group'),
   validate({ body: paySchema }),
   asyncHandler(async (req, res) =>

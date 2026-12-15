@@ -13,6 +13,7 @@ import { env } from './config/env.js';
 const nodeRequire = createRequire(import.meta.url);
 const helmet = nodeRequire('helmet') as (options?: Record<string, unknown>) => RequestHandler;
 import { router as apiRouter } from './routes.js';
+import { paymentsWebhook } from './modules/payments/payments.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
 import { ok } from './utils/http.js';
 
@@ -30,6 +31,8 @@ export function createApp() {
     }),
   );
   app.use(compression());
+  // Razorpay signs the exact bytes it sends, so this route reads the raw body (before express.json).
+  app.post(`${env.API_PREFIX}/payments/webhook`, express.raw({ type: '*/*', limit: '1mb' }), paymentsWebhook);
   app.use(express.json({ limit: '5mb' }));
   app.use(express.urlencoded({ extended: true }));
   if (env.isDev) app.use(morgan('dev'));

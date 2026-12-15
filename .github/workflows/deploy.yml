@@ -1,0 +1,108 @@
+name: Deploy to AWS
+
+# Manual: Actions → "Deploy to AWS" → Run workflow (main). Builds the image, runs the database
+# migrations with it, then rolls the API over to it. The AWS side lives in link-local-infra
+# (deploy role, ECR, ECS); the role ARN is the repo variable AWS_DEPLOY_ROLE_ARN.
+on:
+  workflow_dispatch:
+    inputs:
+      migrate:
+        description: Run database migrations first
+        type: boolean
+        default: true
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  CLUSTER: link-local
+  SERVICE: backend
+  FAMILY: link-local-backend
+  CONTAINER: api
+  REPOSITORY: link-local-backend
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm # the API runs on arm64 Fargate
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Typecheck
+        run: npm ci && npx prisma generate && npm run typecheck
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push the image
+        id: image
+        run: |
+          TAG=${GITHUB_SHA::7}
+          IMAGE=${{ steps.ecr.outputs.registry }}/$REPOSITORY:$TAG
+          # Tags are immutable in ECR: a re-run of the same commit reuses its image.
+          if aws ecr describe-images --repository-name $REPOSITORY --image-ids imageTag=$TAG >/dev/null 2>&1; then
+            echo "Image $TAG is already in ECR"
+          else
+            docker build -t $IMAGE .
+            docker push $IMAGE
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Register a task definition with the new image
+        id: taskdef
+        run: |
+          aws ecs describe-task-definition --task-definition $FAMILY --query taskDefinition > current.json
+          jq --arg image "${{ steps.image.outputs.image }}" --arg c "$CONTAINER" '
+            .containerDefinitions |= map(if .name == $c then .image = $image else . end)
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
+                  .registeredAt, .registeredBy, .deregisteredAt)' current.json > next.json
+          ARN=$(aws ecs register-task-definition --cli-input-json file://next.json \
+            --query taskDefinition.taskDefinitionArn --output text)
+          echo "Registered $ARN"
+          echo "arn=$ARN" >> "$GITHUB_OUTPUT"
+
+      - name: Run database migrations
+        if: inputs.migrate
+        run: |
+          NET=$(aws ecs describe-services --cluster $CLUSTER --services $SERVICE \
+            --query 'services[0].networkConfiguration' --output json)
+          OVR=$(jq -nc --arg c "$CONTAINER" '{containerOverrides: [{name: $c, command: ["npx", "--no-install", "prisma", "migrate", "deploy"]}]}')
+          TASK=$(aws ecs run-task --cluster $CLUSTER --task-definition "${{ steps.taskdef.outputs.arn }}" \
+            --launch-type FARGATE --network-configuration "$NET" --overrides "$OVR" \
+            --query 'tasks[0].taskArn' --output text)
+          echo "Migration task ${TASK##*/}"
+          aws ecs wait tasks-stopped --cluster $CLUSTER --tasks "$TASK"
+          CODE=$(aws ecs describe-tasks --cluster $CLUSTER --tasks "$TASK" --query 'tasks[0].containers[0].exitCode' --output text)
+          aws logs get-log-events --log-group-name /link-local/backend --log-stream-name "api/$CONTAINER/${TASK##*/}" \
+            --query 'events[].message' --output text | tr '\t' '\n' | tail -40 || true
+          [ "$CODE" = 0 ] || { echo "::error::Migrations failed (exit $CODE); the API was not changed"; exit 1; }
+
+      - name: Roll the API over
+        run: |
+          aws ecs update-service --cluster $CLUSTER --service $SERVICE \
+            --task-definition "${{ steps.taskdef.outputs.arn }}" --query service.serviceName --output text
+          aws ecs wait services-stable --cluster $CLUSTER --services $SERVICE
+          # Terraform reads this, so a later `terraform apply` keeps this image.
+          aws ssm put-parameter --name /link-local/prod/BACKEND_IMAGE_TAG --value "${{ steps.image.outputs.tag }}" \
+            --overwrite --query Version --output text
+
+      - name: Check the API
+        run: curl -fsS https://api.linklocal.in/health

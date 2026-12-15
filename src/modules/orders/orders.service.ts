@@ -4,6 +4,8 @@ import { ApiError } from '../../utils/ApiError.js';
 import { bumpUserStats } from '../../lib/stats.js';
 import { emitNotification } from '../../lib/notify.js';
 import { mockCharge } from '../../lib/payments.js';
+import { refundEntityPayments } from '../payments/payments.service.js';
+import { releaseEntityPayouts } from '../payouts/payouts.service.js';
 import { resolveCoupon, redeemCoupon } from '../../lib/coupons.js';
 import { isSlotOpen, timeToDate, dateOnly } from '../../lib/slots.js';
 import { PLATFORM_FEE } from '../../lib/providerKind.js';
@@ -527,6 +529,8 @@ export async function rejectOrder(orderId: number, spUserId: number, reason?: st
     include: orderInclude,
   });
   await freeSlot(orderId);
+  // Anything already paid goes back in full.
+  await refundEntityPayments('order', orderId, `${order.orderKind === 'booking' ? 'booking' : 'order'} #${orderId} was declined`);
   await emitNotification({
     userId: order.buyerId,
     title: order.orderKind === 'booking' ? 'Request declined' : 'Order declined',
@@ -578,8 +582,15 @@ export async function updateOrderStatus(orderId: number, actorUserId: number, st
   });
 
   if (status === 'completed') await bumpUserStats(order.spProfile.userId, { ordersReceived: 1 });
+  // It reached the buyer: the provider's held share can go to them now.
+  if (status === 'delivered' || status === 'completed') await releaseEntityPayouts('order', orderId);
   // Cancelling frees any slot this order held so it re-opens for other residents.
   if (status === 'cancelled') await freeSlot(orderId);
+  // Refunded in full when the seller cancels, or the buyer cancels before the seller accepted.
+  // Otherwise an admin decides (Payments in the admin portal).
+  if (status === 'cancelled' && (isSp || order.status === 'placed')) {
+    await refundEntityPayments('order', orderId, `order #${orderId} was cancelled`);
+  }
 
   const notifyUser = isSp ? order.buyerId : order.spProfile.userId;
   await emitNotification({
@@ -616,12 +627,18 @@ async function freeSlot(orderId: number) {
   });
 }
 
-// ── Payment (MOCK gateway) ───────────────────────────────────
-export async function payOrder(
-  orderId: number,
-  buyerId: number,
-  opts: { paymentType?: string; paymentMethod?: string; paymentSubMethod?: string } = {},
-) {
+// ── Payment ──────────────────────────────────────────────────
+/** A payment that cleared, from the gateway (or the mock). */
+export interface ClearedPayment {
+  transactionRef: string;
+  paidAt: Date;
+  paymentMethod?: string;
+  paymentSubMethod?: string;
+  /** The amount the payment was started for; recording refuses if what's due changed since. */
+  expectedAmount?: number;
+}
+
+async function payableOrder(orderId: number, buyerId: number) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: { spProfile: { select: { userId: true } } },
@@ -635,12 +652,28 @@ export async function payOrder(
   if (order.orderKind === 'booking' && order.status !== 'accepted') {
     throw ApiError.badRequest('This booking is not ready for payment yet');
   }
+  return order;
+}
 
+/** What the buyer pays next for this order (the advance, then the balance), checking they can. */
+export async function orderPaymentQuote(orderId: number, buyerId: number) {
+  const order = await payableOrder(orderId, buyerId);
   const terms = order.orderKind === 'product' ? await resolveAdvanceTerms(order.spProfileId) : null;
-  // The advance first, then the balance (BUG-097); never more than the total. The server
-  // decides the amount and kind, whatever the app sends. The check and the insert run under a
-  // row lock on the order, so two requests arriving together — e.g. the app's timeout retry
-  // re-sending the POST on a slow cold start — can't both get past it.
+  const paid = await prisma.orderPayment.findMany({ where: { orderId, paymentStatus: 'paid' }, select: { amount: true, paymentStatus: true } });
+  const summary = paymentSummary({ ...order, payments: paid }, terms);
+  if (paid.length > 0 && summary.balanceDue <= 0) throw ApiError.conflict('This order is already paid');
+  return { amount: summary.amountDue, title: `Order #${orderId}` };
+}
+
+/**
+ * Records a cleared payment against the order: the advance first, then the balance (BUG-097);
+ * never more than the total. The server decides the amount and kind, whatever the app sends.
+ * The check and the insert run under a row lock on the order, so two requests arriving together
+ * (e.g. the app's timeout retry re-sending on a slow cold start) can't both get past it.
+ */
+export async function recordOrderPayment(orderId: number, buyerId: number, cleared: ClearedPayment) {
+  const order = await payableOrder(orderId, buyerId);
+  const terms = order.orderKind === 'product' ? await resolveAdvanceTerms(order.spProfileId) : null;
   const { payment, amount, balanceAfter, isBalance } = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
     const paid = await tx.orderPayment.findMany({
@@ -650,21 +683,23 @@ export async function payOrder(
     const summary = paymentSummary({ ...order, payments: paid }, terms);
     if (paid.length > 0 && summary.balanceDue <= 0) throw ApiError.conflict('This order is already paid');
     const amount = summary.amountDue;
+    if (cleared.expectedAmount !== undefined && Math.round(cleared.expectedAmount * 100) !== Math.round(amount * 100)) {
+      throw ApiError.conflict('The amount due changed since the payment started');
+    }
     // 'advance' is paid before the order is settled; 'final' settles it after an earlier
     // payment, or pays a no-advance order in one go.
     const paymentType = paid.length > 0 || summary.payLater ? 'final' : 'advance';
 
-    const charge = mockCharge(amount); // MOCK gateway
     const created = await tx.orderPayment.create({
       data: {
         orderId,
         amount,
         paymentType,
-        paymentMethod: opts.paymentMethod ?? 'upi',
-        paymentSubMethod: opts.paymentSubMethod,
+        paymentMethod: cleared.paymentMethod ?? 'upi',
+        paymentSubMethod: cleared.paymentSubMethod,
         paymentStatus: 'paid',
-        transactionRef: charge.transactionRef,
-        paidAt: charge.paidAt,
+        transactionRef: cleared.transactionRef,
+        paidAt: cleared.paidAt,
       },
     });
     // Paying a booking confirms it.
@@ -687,4 +722,19 @@ export async function payOrder(
     entityId: orderId,
   });
   return payment;
+}
+
+/** The mock gateway's one-step payment (PAYMENTS_MODE=mock; the current app's "Pay"). */
+export async function payOrder(
+  orderId: number,
+  buyerId: number,
+  opts: { paymentType?: string; paymentMethod?: string; paymentSubMethod?: string } = {},
+) {
+  const charge = mockCharge(0); // MOCK gateway
+  return recordOrderPayment(orderId, buyerId, {
+    transactionRef: charge.transactionRef,
+    paidAt: charge.paidAt,
+    paymentMethod: opts.paymentMethod,
+    paymentSubMethod: opts.paymentSubMethod,
+  });
 }

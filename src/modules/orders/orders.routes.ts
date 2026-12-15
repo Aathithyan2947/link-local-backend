@@ -5,6 +5,7 @@ import { validate } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ok } from '../../utils/http.js';
 import * as service from './orders.service.js';
+import { mockPaymentsOnly } from '../payments/payments.routes.js';
 import { requireAddressProof } from '../../lib/addressProof.js';
 
 export const ordersRouter = Router();
@@ -96,4 +97,4 @@ ordersRouter.get('/:id', auth, asyncHandler(async (req, res) => ok(res, await se
 ordersRouter.post('/:id/accept', auth, asyncHandler(async (req, res) => ok(res, await service.acceptOrder(Number(req.params.id), req.auth!.sub))));
 ordersRouter.post('/:id/reject', auth, validate({ body: reasonSchema }), asyncHandler(async (req, res) => ok(res, await service.rejectOrder(Number(req.params.id), req.auth!.sub, req.body.reason))));
 ordersRouter.patch('/:id/status', auth, validate({ body: statusSchema }), asyncHandler(async (req, res) => ok(res, await service.updateOrderStatus(Number(req.params.id), req.auth!.sub, req.body.status, req.body.reason))));
-ordersRouter.post('/:id/pay', auth, validate({ body: paySchema }), asyncHandler(async (req, res) => ok(res, await service.payOrder(Number(req.params.id), req.auth!.sub, req.body), 201)));
+ordersRouter.post('/:id/pay', auth, mockPaymentsOnly, validate({ body: paySchema }), asyncHandler(async (req, res) => ok(res, await service.payOrder(Number(req.params.id), req.auth!.sub, req.body), 201)));

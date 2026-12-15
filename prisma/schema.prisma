@@ -371,6 +371,9 @@ model User {
   groupAdmins           InterestGroupAdmin[]
   groupMembers          InterestGroupMember[]
   groupPayments         InterestGroupPayment[]
+  paymentIntents        PaymentIntent[]
+  payoutAccount         PayoutAccount?
+  payoutTransfers       PayoutTransfer[]
   groupRatings          InterestGroupRating[]
   groupInvites          InterestGroupInvitedUser[]
   groupTransfersFrom    InterestGroupOwnershipTransfer[] @relation("TransferFrom")
@@ -409,6 +412,7 @@ model Admin {
   profileTagsAssigned    ProfileTagMap[]
   eventDeletionsReviewed EventDeletionRequest[]
   profileVerifications   ProfileVerification[]
+  blogPosts              BlogPost[]
   whitelistSet           WhitelistedBlacklistedUser[]
   emails                 AdminEmail[]
   auditLogs              AdminAuditLog[]
@@ -1419,14 +1423,14 @@ model InterestGroupAdmin {
 }
 
 model InterestGroupMember {
-  id            Int      @id @default(autoincrement())
-  groupId       Int      @map("group_id")
-  userId        Int      @map("user_id")
+  id            Int       @id @default(autoincrement())
+  groupId       Int       @map("group_id")
+  userId        Int       @map("user_id")
   status        String // joined | exited | pending_approval
-  paymentStatus String?  @map("payment_status") // paid | unpaid | refunded
-  joinedAt      DateTime @default(now()) @map("joined_at")
+  paymentStatus String?   @map("payment_status") // paid | unpaid | refunded
+  joinedAt      DateTime  @default(now()) @map("joined_at")
   /// Per-member notification mute for this group.
-  muted         Boolean  @default(false)
+  muted         Boolean   @default(false)
   /// "Clear chat" is per-member and non-destructive: posts older than this are hidden from
   /// THIS member only, so one person clearing their view never deletes the group's history.
   chatClearedAt DateTime? @map("chat_cleared_at")
@@ -1847,4 +1851,160 @@ model UserStats {
   user User @relation(fields: [userId], references: [id])
 
   @@map("user_stats")
+}
+
+/// A post on the public website's blog (linklocal.in/blog), written and published by admins.
+/// The website is static: it reads published posts from the public API when it is built.
+model BlogPost {
+  id            Int       @id @default(autoincrement())
+  slug          String    @unique @db.VarChar(160)
+  title         String    @db.VarChar(200)
+  /// Shown on the blog list and used as the page's meta description.
+  excerpt       String    @db.VarChar(320)
+  /// Sanitized HTML from the admin editor.
+  contentHtml   String    @default("") @map("content_html")
+  coverImageUrl String?   @map("cover_image_url")
+  coverImageAlt String?   @map("cover_image_alt") @db.VarChar(200)
+  tags          String[]  @default([])
+  status        String    @default("draft") @db.VarChar(20) // draft | published
+  publishedAt   DateTime? @map("published_at")
+  authorAdminId Int?      @map("author_admin_id")
+  authorName    String    @map("author_name") @db.VarChar(120)
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  author Admin? @relation(fields: [authorAdminId], references: [id], onDelete: SetNull)
+
+  @@index([status, publishedAt])
+  @@map("blog_posts")
+}
+
+/// One attempt to pay for an order, event or group through the payment gateway (Razorpay, or the
+/// mock gateway locally). The amount is fixed by the server when the attempt starts; the payment
+/// is recorded on the order/event/group (OrderPayment / EventPayment / InterestGroupPayment) only
+/// once the gateway confirms it was captured, exactly once.
+model PaymentIntent {
+  id               Int       @id @default(autoincrement())
+  userId           Int       @map("user_id")
+  purpose          String    @db.VarChar(20) // order | event | group
+  entityId         Int       @map("entity_id")
+  amountPaise      Int       @map("amount_paise")
+  currency         String    @default("INR") @db.VarChar(3)
+  couponId         Int?      @map("coupon_id")
+  discountApplied  Decimal   @default(0) @map("discount_applied") @db.Decimal(10, 2)
+  gateway          String    @db.VarChar(20) // razorpay | mock
+  gatewayOrderId   String    @unique @map("gateway_order_id") @db.VarChar(64)
+  gatewayPaymentId String?   @unique @map("gateway_payment_id") @db.VarChar(64)
+  /// created → processing → paid | refunded | partially_refunded; or failed (can still be paid) | expired
+  status           String    @default("created") @db.VarChar(20)
+  method           String?   @db.VarChar(30)
+  failureReason    String?   @map("failure_reason")
+  /// The OrderPayment / EventPayment / InterestGroupPayment row, once recorded.
+  recordId         Int?      @map("record_id")
+  paidAt           DateTime? @map("paid_at")
+  refundedPaise    Int       @default(0) @map("refunded_paise")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  user     User            @relation(fields: [userId], references: [id])
+  refunds  PaymentRefund[]
+  transfer PayoutTransfer?
+
+  @@index([status, createdAt])
+  @@index([purpose, entityId])
+  @@index([userId])
+  @@map("payment_intents")
+}
+
+/// A refund of (part of) a gateway payment: automatic (the payment couldn't be applied, or the
+/// order was rejected/cancelled) or by an admin.
+model PaymentRefund {
+  id              Int       @id @default(autoincrement())
+  intentId        Int       @map("intent_id")
+  gatewayRefundId String?   @unique @map("gateway_refund_id") @db.VarChar(64)
+  amountPaise     Int       @map("amount_paise")
+  status          String    @default("pending") @db.VarChar(20) // pending | processed | failed
+  reason          String
+  initiatedBy     String    @map("initiated_by") @db.VarChar(20) // system | admin
+  adminId         Int?      @map("admin_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  processedAt     DateTime? @map("processed_at")
+
+  intent PaymentIntent @relation(fields: [intentId], references: [id])
+
+  @@index([intentId])
+  @@map("payment_refunds")
+}
+
+/// Every webhook the payment gateway sent, once (by its event id), for idempotency and audit.
+model GatewayEvent {
+  id          Int       @id @default(autoincrement())
+  eventId     String    @unique @map("event_id") @db.VarChar(80)
+  type        String    @db.VarChar(60)
+  payload     Json
+  receivedAt  DateTime  @default(now()) @map("received_at")
+  processedAt DateTime? @map("processed_at")
+  error       String?
+
+  @@index([type, receivedAt])
+  @@map("gateway_events")
+}
+
+/// Where a payee (service provider, event host, group owner) receives their share of payments:
+/// a Razorpay Route linked account. Only the last digits of the PAN and bank account are kept.
+model PayoutAccount {
+  id               Int       @id @default(autoincrement())
+  userId           Int       @unique @map("user_id")
+  gatewayAccountId String?   @unique @map("gateway_account_id") @db.VarChar(40) // acc_…
+  productConfigId  String?   @map("product_config_id") @db.VarChar(40) // acc_prd_…
+  /// Razorpay's activation status: requested | needs_clarification | under_review | activated | suspended; or failed (not created)
+  status           String    @default("requested") @db.VarChar(30)
+  legalName        String    @map("legal_name") @db.VarChar(200)
+  businessType     String    @map("business_type") @db.VarChar(30) // individual | proprietorship
+  panLast4         String    @map("pan_last4") @db.VarChar(4)
+  bankAccountLast4 String    @map("bank_account_last4") @db.VarChar(4)
+  ifsc             String    @db.VarChar(11)
+  beneficiaryName  String    @map("beneficiary_name") @db.VarChar(120)
+  /// What Razorpay still needs (needs_clarification): [{field, reason, description}]
+  requirements     Json?
+  lastError        String?   @map("last_error")
+  activatedAt      DateTime? @map("activated_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([status])
+  @@map("payout_accounts")
+}
+
+/// A payee's share of one payment, and the Route transfer that moves it to their account.
+model PayoutTransfer {
+  id                Int       @id @default(autoincrement())
+  intentId          Int       @unique @map("intent_id")
+  payeeUserId       Int       @map("payee_user_id")
+  /// What the buyer paid, what LinkLocal keeps (platform fee + commission), and the payee's share.
+  grossPaise        Int       @map("gross_paise")
+  feePaise          Int       @map("fee_paise")
+  amountPaise       Int       @map("amount_paise")
+  /// awaiting_account → created → processed; or failed | cancelled (refunded before it moved);
+  /// reversed | partially_reversed after a refund
+  status            String    @default("awaiting_account") @db.VarChar(30)
+  gatewayTransferId String?   @unique @map("gateway_transfer_id") @db.VarChar(40)
+  /// Held with Razorpay until the order is delivered / the event is over; lifts on its own at releaseAt.
+  onHold            Boolean   @default(true) @map("on_hold")
+  releaseAt         DateTime  @map("release_at")
+  releasedAt        DateTime? @map("released_at")
+  reversedPaise     Int       @default(0) @map("reversed_paise")
+  lastError         String?   @map("last_error")
+  processedAt       DateTime? @map("processed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  intent PaymentIntent @relation(fields: [intentId], references: [id])
+  payee  User          @relation(fields: [payeeUserId], references: [id])
+
+  @@index([payeeUserId, status])
+  @@index([status, releaseAt])
+  @@map("payout_transfers")
 }

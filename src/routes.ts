@@ -14,6 +14,9 @@ import {
   reviewsRouter,
 } from './modules/discovery/discovery.routes.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
+import { adminBlogRouter, blogRouter } from './modules/blog/blog.routes.js';
+import { adminPaymentsRouter, paymentsRouter } from './modules/payments/payments.routes.js';
+import { adminPayoutsRouter, payoutsRouter } from './modules/payouts/payouts.routes.js';
 import { mediaRouter } from './modules/media/media.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
 import { messagesRouter } from './modules/messages/messages.routes.js';
@@ -41,4 +44,10 @@ router.use('/orders', ordersRouter);
 router.use('/messages', messagesRouter);
 router.use('/notifications', notificationsRouter);
 router.use('/referrals', referralsRouter);
+router.use('/blog-posts', blogRouter);
+router.use('/admin/blog-posts', adminBlogRouter);
+router.use('/payments', paymentsRouter);
+router.use('/admin/payments', adminPaymentsRouter);
+router.use('/payouts', payoutsRouter);
+router.use('/admin/payouts', adminPayoutsRouter);
 router.use('/admin', adminRouter);

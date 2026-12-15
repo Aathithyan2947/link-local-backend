@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    env:
+      # Only parsed by `prisma validate`; nothing connects to it.
+      DATABASE_URL: postgresql://ci@localhost:5432/ci
+      DIRECT_URL: postgresql://ci@localhost:5432/ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx prisma validate && npx prisma generate
+      - run: npm run typecheck

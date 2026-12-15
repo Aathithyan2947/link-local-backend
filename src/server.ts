@@ -2,13 +2,16 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';
+import { startReconciliation } from './modules/payments/payments.service.js';
 
 async function main() {
   const app = createApp();
 
   const server = app.listen(env.PORT, () => {
     logger.info(`🚀 Link Local API listening on http://localhost:${env.PORT}${env.API_PREFIX}`);
+    logger.info(`Payments: ${env.PAYMENTS_MODE}`);
   });
+  startReconciliation();
 
   const shutdown = async (signal: string) => {
     logger.info(`${signal} received, shutting down...`);
