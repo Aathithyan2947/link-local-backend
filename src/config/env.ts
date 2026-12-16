@@ -45,6 +45,16 @@ const envSchema = z.object({
   PAYOUTS_MODE: z.enum(['off', 'route']).default('off'),
   // LinkLocal's cut of each payee's share, in percent, on top of the order platform fee.
   PAYOUT_COMMISSION_PERCENT: z.coerce.number().min(0).max(50).default(0),
+  // GitHub token that may trigger the website repo's workflows (fine-grained, Contents: read and
+  // write on that repo only), so publishing a blog post rebuilds linklocal.in. Unset = manual
+  // deploys; "unset" is the placeholder AWS keeps until one is stored.
+  GITHUB_DISPATCH_TOKEN: z
+    .string()
+    .optional()
+    .transform((v) => (v && v !== 'unset' ? v : undefined)),
+  WEBSITE_REPO: z.string().default('Aathithyan2947/link-local-web'),
+  // Only changed by tests (a fake GitHub).
+  GITHUB_API_BASE: z.string().url().default('https://api.github.com'),
 });
 
 const parsed = envSchema.safeParse(process.env);

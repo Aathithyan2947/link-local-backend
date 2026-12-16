@@ -9,6 +9,7 @@ import { ok, paginated } from '../../utils/http.js';
 import { paginationSchema } from '../../utils/pagination.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { writeAudit } from '../admin/audit.js';
+import { requestWebsiteRebuild } from '../../lib/websiteRebuild.js';
 import * as service from './blog.service.js';
 
 /** Published posts, read by the website when it is built. No login. */
@@ -102,7 +103,9 @@ adminBlogRouter.patch(
   asyncHandler(async (req, res) => {
     const post = await service.update(idOf(req.params.id), req.body);
     await writeAudit(req.auth!.sub, 'update_blog_post', 'blog_post', post.id, { title: post.title });
-    ok(res, post);
+    // A live post changed: the website shows the new version once rebuilt.
+    const websiteRebuild = post.status === 'published' && requestWebsiteRebuild(`updated "${post.title}"`);
+    ok(res, { ...post, websiteRebuild });
   }),
 );
 
@@ -111,7 +114,7 @@ adminBlogRouter.post(
   asyncHandler(async (req, res) => {
     const post = await service.publish(idOf(req.params.id));
     await writeAudit(req.auth!.sub, 'publish_blog_post', 'blog_post', post.id, { title: post.title, slug: post.slug });
-    ok(res, post);
+    ok(res, { ...post, websiteRebuild: requestWebsiteRebuild(`published "${post.title}"`) });
   }),
 );
 
@@ -120,7 +123,7 @@ adminBlogRouter.post(
   asyncHandler(async (req, res) => {
     const post = await service.unpublish(idOf(req.params.id));
     await writeAudit(req.auth!.sub, 'unpublish_blog_post', 'blog_post', post.id, { title: post.title });
-    ok(res, post);
+    ok(res, { ...post, websiteRebuild: requestWebsiteRebuild(`unpublished "${post.title}"`) });
   }),
 );
 
@@ -129,6 +132,7 @@ adminBlogRouter.delete(
   asyncHandler(async (req, res) => {
     const post = await service.remove(idOf(req.params.id));
     await writeAudit(req.auth!.sub, 'delete_blog_post', 'blog_post', post.id, { title: post.title, slug: post.slug });
-    ok(res, { id: post.id });
+    const websiteRebuild = post.status === 'published' && requestWebsiteRebuild(`deleted "${post.title}"`);
+    ok(res, { id: post.id, websiteRebuild });
   }),
 );
