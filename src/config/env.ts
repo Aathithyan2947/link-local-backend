@@ -72,6 +72,13 @@ const envSchema = z.object({
   API_PUBLIC_URL: z.string().url().default('http://localhost:4000/api/v1'),
   // Video posters are cut with ffmpeg; without it a video just has no poster.
   FFMPEG_PATH: z.string().default('ffmpeg'),
+  // Push notifications (Firebase Cloud Messaging). FCM_CREDENTIALS is the Google credential
+  // config as JSON: on AWS a keyless workload-identity config that trusts the API's task role (no
+  // secrets in it); a service-account key also works. Unset = no push (in-app inbox only).
+  FCM_CREDENTIALS: z.string().optional(),
+  FCM_PROJECT_ID: z.string().default('linklocal-3760c'),
+  // Only changed by tests (a fake FCM).
+  FCM_API_BASE: z.string().url().default('https://fcm.googleapis.com'),
 });
 
 const parsed = envSchema.safeParse(process.env);

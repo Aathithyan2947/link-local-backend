@@ -459,7 +459,8 @@ model UserDevice {
   id           Int       @id @default(autoincrement())
   userId       Int       @map("user_id")
   deviceType   String    @map("device_type") // ios | android | web
-  deviceToken  String?   @map("device_token")
+  /// The FCM registration token; a phone signing in to another account moves to it.
+  deviceToken  String?   @unique @map("device_token")
   deviceName   String?   @map("device_name")
   lastActiveAt DateTime? @map("last_active_at")
   isActive     Boolean   @default(true) @map("is_active")
@@ -467,6 +468,7 @@ model UserDevice {
 
   user User @relation(fields: [userId], references: [id])
 
+  @@index([userId, isActive])
   @@map("user_devices")
 }
 
