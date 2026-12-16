@@ -5,6 +5,8 @@ import { ApiError } from '../../utils/ApiError.js';
 import { hashPassword, verifyPassword } from '../../utils/password.js';
 import { signAccessToken, signRefreshToken, type TokenPayload } from '../../utils/jwt.js';
 import { logger } from '../../lib/logger.js';
+import { sendEmail } from '../../lib/email.js';
+import { passwordResetEmail, signInCodeEmail } from '../../lib/emailTemplates.js';
 import { recordReferralSignUp } from '../referrals/referrals.service.js';
 import type {
   AdminLoginInput,
@@ -213,9 +215,10 @@ export async function requestOtp(input: OtpRequestInput) {
     },
   });
 
-  // In production this would be sent via SMS/email. For now we log it, and also
-  // return it when not in production OR when EXPOSE_OTP=true (device testing).
-  logger.info(`OTP for ${mobile ?? email} (${purpose}): ${otpCode}`);
+  // Email codes go out by email (SES). Mobile codes have no SMS provider yet: the code is
+  // returned when not in production OR when EXPOSE_OTP=true (device testing).
+  if (!mobile && email) await sendEmail({ to: email, ...signInCodeEmail(otpCode, 10, purpose) });
+  if (!env.isProd) logger.info(`OTP for ${mobile ?? email} (${purpose}): ${otpCode}`);
   return {
     sent: true,
     expiresInSeconds: 600,
@@ -280,9 +283,9 @@ export async function verifyOtp(input: OtpVerifyInput) {
 const RESET_CODE_MINUTES = 10;
 
 /**
- * Sends a code for setting a new password (BUG-066). Answers the same whether or not the
- * account exists, so it can't be used to find out who has one. With no SMS or email provider
- * yet, the code comes back as `devOtp` wherever OTPs are exposed (as for sign-in).
+ * Emails a code for setting a new password (BUG-066). Answers the same whether or not the
+ * account exists, so it can't be used to find out who has one. The code also comes back as
+ * `devOtp` wherever OTPs are exposed (as for sign-in).
  */
 export async function requestPasswordReset(identifier: string) {
   const user = await findByEmail(identifier);
@@ -305,6 +308,7 @@ export async function requestPasswordReset(identifier: string) {
       expiresAt: new Date(Date.now() + RESET_CODE_MINUTES * 60 * 1000),
     },
   });
+  if (user.email) await sendEmail({ to: user.email, ...passwordResetEmail(otpCode, RESET_CODE_MINUTES) });
   if (!env.isProd) logger.info(`Password reset code for ${identifier}: ${otpCode}`);
   return { ...reply, ...(env.isProd && !env.exposeOtp ? {} : { devOtp: otpCode }) };
 }

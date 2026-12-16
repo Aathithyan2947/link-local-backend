@@ -55,6 +55,13 @@ const envSchema = z.object({
   WEBSITE_REPO: z.string().default('Aathithyan2947/link-local-web'),
   // Only changed by tests (a fake GitHub).
   GITHUB_API_BASE: z.string().url().default('https://api.github.com'),
+  // App email (codes for sign-in, password reset, email change): "log" writes them to the server
+  // log (local, tests); "ses" sends them with Amazon SES using the server's AWS role.
+  EMAIL_MODE: z.enum(['log', 'ses']).default('log'),
+  EMAIL_FROM: z.string().default('LinkLocal <no-reply@linklocal.in>'),
+  EMAIL_REPLY_TO: z.string().default('support@linklocal.in'),
+  SES_REGION: z.string().default('ap-south-1'),
+  SES_CONFIGURATION_SET: z.string().optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

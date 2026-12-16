@@ -9,6 +9,7 @@ import { prisma } from '../../lib/prisma.js';
 import { upload } from '../../middleware/upload.js';
 import { uploadBuffer } from '../../lib/cloudinary.js';
 import * as service from './profiles.service.js';
+import { attemptLimiter, codeRequestLimiter } from '../../lib/authLimits.js';
 import {
   availabilitySchema,
   blackoutSchema,
@@ -31,6 +32,7 @@ import {
   aboutSchema,
   serviceTypesSchema,
   updateEmailSchema,
+  emailCodeSchema,
   updatePhoneSchema,
   updateProfileSchema,
   visibilitySchema,
@@ -97,11 +99,21 @@ profilesRouter.get(
   asyncHandler(async (req, res) => ok(res, await service.suggestOfferHelp(req.auth!.sub))),
 );
 
+// A new email is confirmed with a code sent to it, then set with that code.
+profilesRouter.post(
+  '/me/email/code',
+  auth,
+  codeRequestLimiter,
+  validate({ body: emailCodeSchema }),
+  asyncHandler(async (req, res) => ok(res, await service.requestEmailChange(req.auth!.sub, req.body.email))),
+);
+
 profilesRouter.patch(
   '/me/email',
   auth,
+  attemptLimiter,
   validate({ body: updateEmailSchema }),
-  asyncHandler(async (req, res) => ok(res, await service.updateEmail(req.auth!.sub, req.body.email))),
+  asyncHandler(async (req, res) => ok(res, await service.updateEmail(req.auth!.sub, req.body.email, req.body.code))),
 );
 
 profilesRouter.patch(

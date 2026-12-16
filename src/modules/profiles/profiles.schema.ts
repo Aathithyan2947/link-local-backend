@@ -267,7 +267,13 @@ export const notificationPrefsSchema = z.object({
 });
 
 export const updateEmailSchema = z.object({
-  email: z.string().email().nullable(),
+  email: z.string().trim().email().nullable(),
+  /** The code emailed by POST /profiles/me/email/code (required for a new email where email is sent). */
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code').optional(),
+});
+
+export const emailCodeSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address'),
 });
 
 export const updatePhoneSchema = z.object({

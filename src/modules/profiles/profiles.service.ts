@@ -1,4 +1,9 @@
+import { randomInt } from 'node:crypto';
 import { prisma } from '../../lib/prisma.js';
+import { env } from '../../config/env.js';
+import { logger } from '../../lib/logger.js';
+import { sendEmail } from '../../lib/email.js';
+import { emailChangeEmail } from '../../lib/emailTemplates.js';
 import { computeCompletion, type CompletionKey, type ProfileCompletion } from '../../lib/profileCompletion.js';
 import { addressMatches, profileVisibleTo, type VisibilityAddress } from '../../lib/profileVisibility.js';
 import { areaAndCityOnly } from '../../lib/providerLocation.js';
@@ -301,15 +306,62 @@ export async function setPhoto(userId: number, photoUrl: string) {
   return updated;
 }
 
-export async function updateEmail(userId: number, email: string | null) {
+const EMAIL_CODE_MINUTES = 10;
+
+async function assertEmailFree(userId: number, email: string) {
+  const existing = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } }, select: { id: true } });
+  if (existing && existing.id !== userId) throw ApiError.badRequest('That email is already in use.', { email: ['That email is already in use.'] });
+}
+
+/**
+ * Emails a code to a new address before it goes on the account: forgot-password trusts the
+ * account's email, so it has to be one the person can read.
+ */
+export async function requestEmailChange(userId: number, email: string) {
+  await assertEmailFree(userId, email);
+  await prisma.otpToken.updateMany({ where: { userId, purpose: 'email_change', isUsed: false }, data: { isUsed: true } });
+  const otpCode = randomInt(100000, 1000000).toString();
+  await prisma.otpToken.create({
+    data: { userId, email, otpCode, purpose: 'email_change', expiresAt: new Date(Date.now() + EMAIL_CODE_MINUTES * 60 * 1000) },
+  });
+  await sendEmail({ to: email, ...emailChangeEmail(otpCode, EMAIL_CODE_MINUTES) });
+  if (!env.isProd) logger.info(`Email change code for ${email}: ${otpCode}`);
+  return {
+    sent: true,
+    expiresInSeconds: EMAIL_CODE_MINUTES * 60,
+    ...(env.isProd && !env.exposeOtp ? {} : { devOtp: otpCode }),
+  };
+}
+
+/**
+ * Sets or removes the account's email. A new email needs the code from [requestEmailChange];
+ * older app builds that send none are asked to update wherever emails really go out.
+ */
+export async function updateEmail(userId: number, email: string | null, code?: string) {
   if (email === null) {
     const user = await prisma.user.findUnique({ where: { id: userId }, select: { mobile: true } });
     if (!user?.mobile) throw ApiError.badRequest('Add a phone number before removing your email.');
     return prisma.user.update({ where: { id: userId }, data: { email: null }, select: { id: true, email: true } });
   }
-  const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing && existing.id !== userId) throw ApiError.badRequest('That email is already in use.');
-  return prisma.user.update({ where: { id: userId }, data: { email }, select: { id: true, email: true } });
+  await assertEmailFree(userId, email);
+  if (code === undefined) {
+    if (env.EMAIL_MODE === 'ses') {
+      throw new ApiError(409, 'Please update the LinkLocal app to change your email.', undefined, 'APP_UPDATE_REQUIRED');
+    }
+    return prisma.user.update({ where: { id: userId }, data: { email }, select: { id: true, email: true } });
+  }
+  const token = await prisma.otpToken.findFirst({
+    where: { userId, purpose: 'email_change', isUsed: false, expiresAt: { gt: new Date() } },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (!token || token.otpCode !== code || token.email?.toLowerCase() !== email.toLowerCase()) {
+    throw ApiError.badRequest('Invalid or expired code', { code: ['Invalid or expired code'] });
+  }
+  const [, updated] = await prisma.$transaction([
+    prisma.otpToken.update({ where: { id: token.id }, data: { isUsed: true } }),
+    prisma.user.update({ where: { id: userId }, data: { email: token.email! }, select: { id: true, email: true } }),
+  ]);
+  return updated;
 }
 
 export async function updatePhone(userId: number, mobile: string | null) {
