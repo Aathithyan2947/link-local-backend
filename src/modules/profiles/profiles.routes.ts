@@ -7,7 +7,7 @@ import { ok } from '../../utils/http.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { prisma } from '../../lib/prisma.js';
 import { upload } from '../../middleware/upload.js';
-import { uploadBuffer } from '../../lib/cloudinary.js';
+import { uploadMedia } from '../../lib/storage.js';
 import * as service from './profiles.service.js';
 import { attemptLimiter, codeRequestLimiter } from '../../lib/authLimits.js';
 import {
@@ -88,7 +88,7 @@ profilesRouter.post(
   upload.single('photo'),
   asyncHandler(async (req, res) => {
     if (!req.file) throw ApiError.badRequest('photo file is required');
-    const { url } = await uploadBuffer(req.file.buffer, { folder: 'link-local/profile-photos' });
+    const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'profile-photos' });
     ok(res, await service.setPhoto(req.auth!.sub, url));
   }),
 );
@@ -147,10 +147,7 @@ profilesRouter.post(
   asyncHandler(async (req, res) => {
     if (!req.file) throw ApiError.badRequest('file is required');
     const mediaType = req.body.mediaType === 'video' ? 'video' : 'photo';
-    const { url } = await uploadBuffer(req.file.buffer, {
-      folder: 'link-local/work-gallery',
-      resourceType: mediaType === 'video' ? 'video' : 'image',
-    });
+    const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'work-gallery' });
     ok(res, await service.addMedia(req.auth!.sub, mediaType, url), 201);
   }),
 );
@@ -188,7 +185,7 @@ profilesRouter.post(
   asyncHandler(async (req, res) => {
     const body = req.body as Record<string, string>;
     const photoUrl = req.file
-      ? (await uploadBuffer(req.file.buffer, { folder: 'link-local/pet-photos' })).url
+      ? (await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'pet-photos' })).url
       : body.photoUrl;
     ok(
       res,
@@ -223,7 +220,7 @@ profilesRouter.post(
   upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) throw ApiError.badRequest('file is required');
-    const { url } = await uploadBuffer(req.file.buffer, { folder: 'link-local/custom-fields' });
+    const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'custom-fields' });
     ok(res, { url }, 201);
   }),
 );

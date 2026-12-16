@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { authenticate } from '../../middleware/auth.js';
 import { upload } from '../../middleware/upload.js';
 import { validate, getValidatedQuery } from '../../middleware/validate.js';
-import { uploadBuffer } from '../../lib/cloudinary.js';
+import { uploadMedia } from '../../lib/storage.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ok, paginated } from '../../utils/http.js';
 import { paginationSchema } from '../../utils/pagination.js';
@@ -77,7 +77,7 @@ adminBlogRouter.post(
   asyncHandler(async (req, res) => {
     if (!req.file) throw ApiError.badRequest('file is required');
     if (!req.file.mimetype.startsWith('image/')) throw ApiError.badRequest('Only images can be added to posts');
-    const { url } = await uploadBuffer(req.file.buffer, { folder: 'link-local/blog', resourceType: 'image' });
+    const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'blog' });
     ok(res, { url }, 201);
   }),
 );

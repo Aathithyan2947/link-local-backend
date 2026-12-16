@@ -17,7 +17,7 @@ import {
   withViewerEventState,
 } from '../../lib/eventTiming.js';
 import { fieldError } from '../../lib/contentLimits.js';
-import { destroyByUrl } from '../../lib/cloudinary.js';
+import { deleteMedia as destroyByUrl } from '../../lib/storage.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { buildMeta, type PaginationParams, toPrismaPagination } from '../../utils/pagination.js';
 import {

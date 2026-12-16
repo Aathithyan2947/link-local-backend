@@ -8,7 +8,7 @@ import { computeCompletion, type CompletionKey, type ProfileCompletion } from '.
 import { addressMatches, profileVisibleTo, type VisibilityAddress } from '../../lib/profileVisibility.js';
 import { areaAndCityOnly } from '../../lib/providerLocation.js';
 import { withViewerEventState } from '../../lib/eventTiming.js';
-import { destroyByUrl } from '../../lib/cloudinary.js';
+import { deleteMedia as destroyByUrl, withReadableAddress } from '../../lib/storage.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { dateOnly } from '../../lib/slots.js';
 import { resolveProviderKind, resolveProviderFeatures } from '../../lib/providerKind.js';
@@ -81,7 +81,7 @@ export async function getMyProfile(userId: number) {
   if (!profile) throw ApiError.notFound('Profile not found');
   const providerKind = await resolveProviderKind(profile.id);
   const { hasMenu, hasDateBooking } = await resolveProviderFeatures(profile.id);
-  return { ...profile, providerKind, hasMenu, hasDateBooking };
+  return { ...profile, address: withReadableAddress(profile.address), providerKind, hasMenu, hasDateBooking };
 }
 
 /**

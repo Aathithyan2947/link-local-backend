@@ -23,7 +23,9 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1191.0",
     "@aws-sdk/client-sesv2": "^3.1191.0",
+    "@aws-sdk/s3-request-presigner": "^3.1191.0",
     "@prisma/client": "^6.19.3",
     "bcryptjs": "^3.0.3",
     "cloudinary": "^2.10.1",
@@ -41,6 +43,7 @@
     "pino-http": "^11.0.0",
     "prisma": "^6.19.3",
     "sanitize-html": "^2.18.2",
+    "sharp": "^0.35.6",
     "xlsx": "^0.18.5",
     "zod": "^4.4.3"
   },

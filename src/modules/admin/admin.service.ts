@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { readableUrl } from '../../lib/storage.js';
 import { creditVerifiedReferrals } from '../referrals/referrals.service.js';
 import { buildMeta, type PaginationParams, toPrismaPagination } from '../../utils/pagination.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -211,7 +212,7 @@ export async function listVerifications(params: PaginationParams & { status?: st
     completionPercent: u.profile?.completion?.completionPercent ?? 0,
     fullAddress: u.profile?.address?.fullAddress ?? null,
     docStatus: u.profile?.address?.verificationDocs[0]?.status ?? 'none',
-    docUrl: u.profile?.address?.verificationDocs[0]?.docUrl ?? null,
+    docUrl: readableUrl(u.profile?.address?.verificationDocs[0]?.docUrl),
     createdAt: u.createdAt,
   }));
   return { items, meta: buildMeta(params.page, params.pageSize, total) };

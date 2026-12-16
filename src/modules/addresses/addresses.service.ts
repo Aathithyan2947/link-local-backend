@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js';
+import { readableUrl, withReadableAddress } from '../../lib/storage.js';
 import { creditVerifiedReferrals } from '../referrals/referrals.service.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { buildMeta, type PaginationParams, toPrismaPagination } from '../../utils/pagination.js';
@@ -115,10 +116,12 @@ export async function createAddressForUser(userId: number, input: CreateAddressI
     userId,
   });
 
-  return prisma.address.findUnique({
-    where: { id: address.id },
-    include: { area: { include: { city: true } }, verificationDocs: true },
-  });
+  return withReadableAddress(
+    await prisma.address.findUnique({
+      where: { id: address.id },
+      include: { area: { include: { city: true } }, verificationDocs: true },
+    }),
+  );
 }
 
 export async function getMyAddress(userId: number) {
@@ -128,7 +131,7 @@ export async function getMyAddress(userId: number) {
       address: { include: { area: { include: { city: true } }, verificationDocs: true } },
     },
   });
-  return profile?.address ?? null;
+  return withReadableAddress(profile?.address ?? null);
 }
 
 export async function addVerificationDoc(params: {
@@ -140,7 +143,7 @@ export async function addVerificationDoc(params: {
   const address = await getMyAddress(params.userId);
   if (!address) throw ApiError.badRequest('Add an address before uploading proof');
 
-  return prisma.addressVerificationDoc.create({
+  const doc = await prisma.addressVerificationDoc.create({
     data: {
       addressId: address.id,
       cityId: address.area.cityId,
@@ -150,6 +153,7 @@ export async function addVerificationDoc(params: {
       status: 'pending',
     },
   });
+  return { ...doc, docUrl: readableUrl(doc.docUrl) };
 }
 
 /**
@@ -470,7 +474,7 @@ export async function listAddressDocs(params: { page: number; pageSize: number; 
     id: d.id,
     docType: d.docType,
     description: d.description,
-    docUrl: d.docUrl,
+    docUrl: readableUrl(d.docUrl),
     status: d.status ?? 'pending',
     createdAt: d.createdAt,
     userName: d.address.profiles[0]?.name ?? '—',

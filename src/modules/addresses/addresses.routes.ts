@@ -8,7 +8,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ok, paginated } from '../../utils/http.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { upload } from '../../middleware/upload.js';
-import { uploadBuffer } from '../../lib/cloudinary.js';
+import { uploadMedia } from '../../lib/storage.js';
 import * as service from './addresses.service.js';
 import { recomputeCompletion, recomputeCompletionForUser } from '../profiles/profiles.service.js';
 import { writeAudit } from '../admin/audit.js';
@@ -91,7 +91,8 @@ addressesRouter.post(
     if (!req.file) throw ApiError.badRequest('document file is required');
     const docType = (req.body.docType as string) || 'other';
     const description = (req.body.description as string)?.trim() || undefined;
-    const { url } = await uploadBuffer(req.file.buffer, { folder: 'link-local/address-proofs' });
+    // Private: only the owner and admins see a proof, through signed links.
+    const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'address-proofs', private: true });
     const doc = await service.addVerificationDoc({
       userId: req.auth!.sub,
       docType,

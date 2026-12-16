@@ -62,6 +62,16 @@ const envSchema = z.object({
   EMAIL_REPLY_TO: z.string().default('support@linklocal.in'),
   SES_REGION: z.string().default('ap-south-1'),
   SES_CONFIGURATION_SET: z.string().optional(),
+  // Where uploads go: "cloudinary" (local, Render) or "s3" (AWS: MEDIA_BUCKET, served straight
+  // from MEDIA_PUBLIC_BASE_URL; private files such as address proofs through signed API links).
+  MEDIA_STORAGE: z.enum(['cloudinary', 's3']).default('cloudinary'),
+  MEDIA_BUCKET: z.string().optional(),
+  MEDIA_REGION: z.string().default('ap-south-1'),
+  MEDIA_PUBLIC_BASE_URL: z.string().url().optional(),
+  // This API's public address, for links it hands out (signed private-file links).
+  API_PUBLIC_URL: z.string().url().default('http://localhost:4000/api/v1'),
+  // Video posters are cut with ffmpeg; without it a video just has no poster.
+  FFMPEG_PATH: z.string().default('ffmpeg'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -73,6 +83,16 @@ if (
 ) {
   // eslint-disable-next-line no-console
   console.error('❌ PAYMENTS_MODE=razorpay needs RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET');
+  process.exit(1);
+}
+
+if (
+  parsed.success &&
+  parsed.data.MEDIA_STORAGE === 's3' &&
+  !(parsed.data.MEDIA_BUCKET && parsed.data.MEDIA_PUBLIC_BASE_URL)
+) {
+  // eslint-disable-next-line no-console
+  console.error('❌ MEDIA_STORAGE=s3 needs MEDIA_BUCKET and MEDIA_PUBLIC_BASE_URL');
   process.exit(1);
 }
 

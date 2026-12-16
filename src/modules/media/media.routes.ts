@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { authenticate } from '../../middleware/auth.js';
 import { upload } from '../../middleware/upload.js';
-import { uploadBuffer } from '../../lib/cloudinary.js';
+import { uploadMedia } from '../../lib/storage.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ok } from '../../utils/http.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -31,7 +31,7 @@ mediaRouter.post(
   asyncHandler(async (req, res) => {
     if (!req.file) throw ApiError.badRequest('file is required');
     const folder = resolveMediaFolder(req.body.type);
-    const { url } = await uploadBuffer(req.file.buffer, { folder });
+    const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder });
     ok(res, { url }, 201);
   }),
 );
@@ -45,7 +45,7 @@ mediaRouter.post(
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     if (files.length === 0) throw ApiError.badRequest('at least one file is required');
     const folder = resolveMediaFolder(req.body.type);
-    const results = await Promise.all(files.map((f) => uploadBuffer(f.buffer, { folder })));
+    const results = await Promise.all(files.map((f) => uploadMedia({ buffer: f.buffer, mimeType: f.mimetype, folder })));
     ok(res, { urls: results.map((r) => r.url) }, 201);
   }),
 );
