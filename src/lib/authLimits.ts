@@ -37,3 +37,15 @@ export const attemptLimiter = rateLimit({
   keyGenerator: accountKey,
   message: tooMany('attempts'),
 });
+
+/** Email sign-up with its code: the same 10 tries per email, counting only requests that carry
+ *  a code (sign-ups without one don't use up anyone's attempts). */
+export const signUpCodeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: accountKey,
+  skip: (req) => typeof (req.body as Record<string, unknown> | undefined)?.otp !== 'string',
+  message: tooMany('attempts'),
+});

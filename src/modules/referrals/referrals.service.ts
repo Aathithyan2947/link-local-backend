@@ -4,6 +4,9 @@ import { logger } from '../../lib/logger.js';
 import { emitNotification } from '../../lib/notify.js';
 import { eventStartsAt, todayInIndia } from '../../lib/eventTiming.js';
 import { ApiError } from '../../utils/ApiError.js';
+// Circular with home.service (which imports pointsPerReferralFor): safe, both only call each
+// other at request time.
+import { resolveUserCityId } from '../home/home.service.js';
 
 /**
  * Points a referral earns when no admin setting applies. The admin portal sets them per city
@@ -27,11 +30,8 @@ const startOfIndiaDay = () => eventStartsAt(todayInIndia(), null);
  * The referrer's city, so what Home promises them is what they get.
  */
 export async function pointsPerReferralFor(referrerId: number): Promise<number> {
-  const profile = await prisma.profile.findUnique({
-    where: { userId: referrerId },
-    select: { address: { select: { area: { select: { cityId: true } } } } },
-  });
-  const cityId = profile?.address?.area?.cityId ?? null;
+  // Their primary city: the address's, or the one picked without an address (sign-up "Skip").
+  const cityId = await resolveUserCityId(referrerId);
   const settings = await prisma.cityReferralPoint.findMany({
     where: { isActive: true, OR: [{ cityId: null }, ...(cityId != null ? [{ cityId }] : [])] },
     orderBy: { id: 'desc' },

@@ -25,6 +25,11 @@ export const createAddressSchema = z.object({
   googlePlaceId: z.string().optional(),
 });
 
+// The city alone, for a member who skips the address at sign-up.
+export const setCitySchema = z.object({
+  cityId: z.number().int().positive(),
+});
+
 // Nearby Address Master lookup — maps the user's GPS pin to the closest approved locality.
 export const nearbySchema = z.object({
   lat: z.coerce.number().min(-90).max(90),

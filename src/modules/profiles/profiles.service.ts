@@ -4,6 +4,7 @@ import { env } from '../../config/env.js';
 import { logger } from '../../lib/logger.js';
 import { sendEmail } from '../../lib/email.js';
 import { emailChangeEmail } from '../../lib/emailTemplates.js';
+import { devOtpReply } from '../../lib/otpReply.js';
 import { computeCompletion, type CompletionKey, type ProfileCompletion } from '../../lib/profileCompletion.js';
 import { addressMatches, profileVisibleTo, type VisibilityAddress } from '../../lib/profileVisibility.js';
 import { areaAndCityOnly } from '../../lib/providerLocation.js';
@@ -329,7 +330,7 @@ export async function requestEmailChange(userId: number, email: string) {
   return {
     sent: true,
     expiresInSeconds: EMAIL_CODE_MINUTES * 60,
-    ...(env.isProd && !env.exposeOtp ? {} : { devOtp: otpCode }),
+    ...devOtpReply(otpCode, 'email'),
   };
 }
 

@@ -35,6 +35,41 @@ async function resolveAreaId(input: CreateAddressInput): Promise<number> {
   return created.id;
 }
 
+/** Makes [cityId] the member's primary city — and the only one: moving city must not leave
+ *  the previous city marked primary alongside it. */
+async function setPrimaryCity(userId: number, cityId: number) {
+  await prisma.$transaction([
+    prisma.userCityMembership.updateMany({
+      where: { userId, cityId: { not: cityId }, isPrimary: true },
+      data: { isPrimary: false },
+    }),
+    prisma.userCityMembership.upsert({
+      where: { userId_cityId: { userId, cityId } },
+      update: { isPrimary: true },
+      create: { userId, cityId, isPrimary: true },
+    }),
+  ]);
+}
+
+/**
+ * The city alone, for a member who skips the address at sign-up: Home, Discover, events and
+ * groups then show that city (`resolveUserCityId` falls back to it) until they add an address.
+ * Someone with an address moves city by changing the address instead.
+ */
+export async function setCityOnly(userId: number, cityId: number) {
+  const profile = await prisma.profile.findUnique({ where: { userId }, select: { addressId: true } });
+  if (!profile) throw ApiError.notFound('Profile not found');
+  const city = await prisma.city.findUnique({ where: { id: cityId }, select: { id: true, name: true, isActive: true } });
+  if (!city || !city.isActive) {
+    throw ApiError.badRequest('Pick a city from the list', { cityId: ['Pick a city from the list'] });
+  }
+  if (profile.addressId != null) {
+    throw ApiError.conflict('You already have an address. Change your address to move city.');
+  }
+  await setPrimaryCity(userId, city.id);
+  return { cityId: city.id, cityName: city.name };
+}
+
 export async function createAddressForUser(userId: number, input: CreateAddressInput) {
   const profile = await prisma.profile.findUnique({ where: { userId } });
   if (!profile) throw ApiError.notFound('Profile not found');
@@ -77,19 +112,8 @@ export async function createAddressForUser(userId: number, input: CreateAddressI
 
   await prisma.profile.update({ where: { id: profile.id }, data: { addressId: address.id } });
 
-  // The address's city is the primary one — and the only one: moving city must not
-  // leave the previous city marked primary alongside it.
-  await prisma.$transaction([
-    prisma.userCityMembership.updateMany({
-      where: { userId, cityId: { not: input.cityId }, isPrimary: true },
-      data: { isPrimary: false },
-    }),
-    prisma.userCityMembership.upsert({
-      where: { userId_cityId: { userId, cityId: input.cityId } },
-      update: { isPrimary: true },
-      create: { userId, cityId: input.cityId, isPrimary: true },
-    }),
-  ]);
+  // The address's city is the primary one.
+  await setPrimaryCity(userId, input.cityId);
 
   // Verification belongs to an address: proofs approved for the previous one say nothing
   // about this one, so a changed address starts unverified until a new proof is approved.

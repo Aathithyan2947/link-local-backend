@@ -34,6 +34,7 @@ import { resolveCoupon, redeemCoupon } from '../../lib/coupons.js';
 import { computeOpenSlots } from '../../lib/slots.js';
 import { resolveProviderKind, resolveProviderFeatures } from '../../lib/providerKind.js';
 import { getCustomFieldsForProfile } from '../../lib/customFields.js';
+import { providerPlaceWhere, providerReach, servingFirstPage, type ProviderReach } from '../../lib/serviceAreas.js';
 import { round1, eventRatingMap, eventSeriesId, spRatingMap } from '../../lib/ratings.js';
 import { assertAudienceFits, audienceWhere, memberPlace, type Audience } from '../../lib/audience.js';
 
@@ -1362,10 +1363,12 @@ export async function myGroups(userId: number) {
 }
 
 // ── Service Providers ────────────────────────────────────────
-/** The providers a viewer may browse in a scope: the list, and the All Services counts. */
+/** The providers a viewer may browse in a scope: the list, and the All Services counts. Over
+ *  the whole city it follows serviceable pincodes (lib/serviceAreas.ts). */
 async function browsableProvidersWhere(
   userId: number,
   params: { scope?: HomeScope; areaId?: number; areaIds?: number[] },
+  reach: ProviderReach,
 ) {
   const ctx = await resolveUserScopeContext(userId);
   const addressFilter = await listAddressFilter(params.scope ?? 'city', ctx, params);
@@ -1374,8 +1377,8 @@ async function browsableProvidersWhere(
     user: { id: { not: userId }, userType: 'service_provider', isActive: true },
     // Only providers whose Profile visibility lets this viewer see them.
     AND: [visibleProfileWhere(ctx)],
+    ...providerPlaceWhere(addressFilter, reach),
   };
-  if (Object.keys(addressFilter).length > 0) where.address = addressFilter;
   return where;
 }
 
@@ -1383,14 +1386,17 @@ export async function listServiceProviders(
   userId: number,
   params: PaginationParams & { q?: string; subcategoryId?: number; scope?: HomeScope; areaId?: number; areaIds?: number[] },
 ) {
-  const where = await browsableProvidersWhere(userId, params);
+  const reach = await providerReach(userId);
+  const where = await browsableProvidersWhere(userId, params, reach);
   if (params.q) where.name = { contains: params.q, mode: 'insensitive' };
   if (params.subcategoryId)
     where.serviceTypes = { some: { subcategoryId: params.subcategoryId } };
 
-  const [items, total] = await Promise.all([
+  // Providers who serve the viewer's pincode first, then the rest; each newest first.
+  const page = toPrismaPagination(params);
+  const { items, total } = await servingFirstPage(where, reach.servingViewer, page, (w, skip, take) =>
     prisma.profile.findMany({
-      where,
+      where: w,
       orderBy: { createdAt: 'desc' },
       include: {
         // Every approved service (BUG-099); a pending "Other" stays off the public list.
@@ -1398,15 +1404,17 @@ export async function listServiceProviders(
         _count: { select: { ratings: true } },
         ...providerLocationInclude,
       },
-      ...toPrismaPagination(params),
+      skip,
+      take,
     }),
-    prisma.profile.count({ where }),
-  ]);
+  );
+  const serving = new Set(reach.servingViewer);
   const [ratings, viewer] = await Promise.all([spRatingMap(items.map((p) => p.id)), viewerCoords(userId)]);
   const enriched = items.map((p) => ({
     ...withPublicLocation(p, viewer),
     ratingAvg: ratings.get(p.id)?.avg ?? null,
     ratingCount: ratings.get(p.id)?.count ?? p._count.ratings,
+    servesYou: serving.has(p.id),
   }));
   return { items: enriched, meta: buildMeta(params.page, params.pageSize, total) };
 }
@@ -1418,7 +1426,7 @@ export async function listServiceProviders(
  * Services nobody offers yet are included at 0; the catch-all "Other" isn't.
  */
 export async function listServiceCatalog(userId: number, params: { scope?: HomeScope; areaId?: number }) {
-  const where = await browsableProvidersWhere(userId, params);
+  const where = await browsableProvidersWhere(userId, params, await providerReach(userId));
   const [categories, counts] = await Promise.all([
     prisma.serviceCategory.findMany({
       where: { isActive: true },

@@ -7,6 +7,7 @@ import { signAccessToken, signRefreshToken, type TokenPayload } from '../../util
 import { logger } from '../../lib/logger.js';
 import { sendEmail } from '../../lib/email.js';
 import { passwordResetEmail, signInCodeEmail } from '../../lib/emailTemplates.js';
+import { devOtpReply } from '../../lib/otpReply.js';
 import { recordReferralSignUp } from '../referrals/referrals.service.js';
 import type {
   AdminLoginInput,
@@ -56,7 +57,7 @@ const userPublicSelect = {
 } as const;
 
 export async function register(input: RegisterInput) {
-  const { name, email, mobile, password, userType, referralCode, referralSourceId } = input;
+  const { name, email, mobile, password, userType, referralCode, referralSourceId, otp } = input;
 
   const existing = await prisma.user.findFirst({
     where: { OR: [email ? { email } : undefined, mobile ? { mobile } : undefined].filter(Boolean) as object[] },
@@ -64,6 +65,24 @@ export async function register(input: RegisterInput) {
   if (existing) throw ApiError.conflict('An account with this email or mobile already exists');
 
   const referredBy = await resolveReferrer(referralCode);
+
+  // The email has to be one the person can read (forgot-password trusts it): sign-up takes the
+  // code emailed by requestOtp (purpose registration). Older app builds send none and are asked
+  // to update wherever emails really go out.
+  let signUpCodeId: number | undefined;
+  if (email && (otp !== undefined || env.EMAIL_MODE === 'ses')) {
+    if (otp === undefined) {
+      throw new ApiError(409, 'Please update the LinkLocal app to sign up with email.', undefined, 'APP_UPDATE_REQUIRED');
+    }
+    const token = await prisma.otpToken.findFirst({
+      where: { email, purpose: 'registration', isUsed: false, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!token || token.otpCode !== otp) {
+      throw ApiError.badRequest('Invalid or expired code', { otp: ['Invalid or expired code'] });
+    }
+    signUpCodeId = token.id;
+  }
 
   const passwordHash = await hashPassword(password);
 
@@ -82,6 +101,7 @@ export async function register(input: RegisterInput) {
     },
     select: userPublicSelect,
   });
+  if (signUpCodeId) await prisma.otpToken.update({ where: { id: signUpCodeId }, data: { isUsed: true } });
 
   if (referredBy) await recordReferralSignUp(referredBy, { id: user.id, mobile: user.mobile ?? null });
 
@@ -113,6 +133,15 @@ export async function login(input: LoginInput) {
   return { user: safeUser, ...issueTokens(payload) };
 }
 
+/** The member's primary city membership, as `{ id, name }`, or null. */
+async function primaryCityOf(userId: number) {
+  const membership = await prisma.userCityMembership.findFirst({
+    where: { userId, isPrimary: true },
+    select: { city: { select: { id: true, name: true } } },
+  });
+  return membership?.city ?? null;
+}
+
 export async function getMe(userId: number) {
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -129,7 +158,7 @@ export async function getMe(userId: number) {
             select: {
               id: true,
               fullAddress: true,
-              area: { select: { areaName: true, city: { select: { name: true, state: true } } } },
+              area: { select: { areaName: true, city: { select: { id: true, name: true, state: true } } } },
             },
           },
           // The app sends a provider with no services back to the services step (BUG-095).
@@ -140,10 +169,14 @@ export async function getMe(userId: number) {
     },
   });
   if (!user) throw ApiError.notFound('User not found');
+  // The member's city: their address's, else the one picked without an address (sign-up
+  // "Skip for now"), so the app knows the address step is done.
+  const addressCity = user.profile?.address?.area?.city;
+  const city = addressCity ? { id: addressCity.id, name: addressCity.name } : await primaryCityOf(userId);
   const { profile, ...rest } = user;
-  if (!profile) return { ...rest, profile };
+  if (!profile) return { ...rest, city, profile };
   const { _count, ...profileFields } = profile;
-  return { ...rest, profile: { ...profileFields, serviceTypeCount: _count.serviceTypes } };
+  return { ...rest, city, profile: { ...profileFields, serviceTypeCount: _count.serviceTypes } };
 }
 
 export async function adminLogin(input: AdminLoginInput) {
@@ -217,12 +250,13 @@ export async function requestOtp(input: OtpRequestInput) {
 
   // Email codes go out by email (SES). Mobile codes have no SMS provider yet: the code is
   // returned when not in production OR when EXPOSE_OTP=true (device testing).
-  if (!mobile && email) await sendEmail({ to: email, ...signInCodeEmail(otpCode, 10, purpose) });
+  const byEmail = !mobile && !!email;
+  if (byEmail) await sendEmail({ to: email, ...signInCodeEmail(otpCode, 10, purpose) });
   if (!env.isProd) logger.info(`OTP for ${mobile ?? email} (${purpose}): ${otpCode}`);
   return {
     sent: true,
     expiresInSeconds: 600,
-    ...(env.isProd && !env.exposeOtp ? {} : { devOtp: otpCode }),
+    ...devOtpReply(otpCode, byEmail ? 'email' : 'none'),
   };
 }
 
@@ -284,8 +318,8 @@ const RESET_CODE_MINUTES = 10;
 
 /**
  * Emails a code for setting a new password (BUG-066). Answers the same whether or not the
- * account exists, so it can't be used to find out who has one. The code also comes back as
- * `devOtp` wherever OTPs are exposed (as for sign-in).
+ * account exists, so it can't be used to find out who has one. The code comes back as
+ * `devOtp` only where emails don't really go out.
  */
 export async function requestPasswordReset(identifier: string) {
   const user = await findByEmail(identifier);
@@ -310,7 +344,7 @@ export async function requestPasswordReset(identifier: string) {
   });
   if (user.email) await sendEmail({ to: user.email, ...passwordResetEmail(otpCode, RESET_CODE_MINUTES) });
   if (!env.isProd) logger.info(`Password reset code for ${identifier}: ${otpCode}`);
-  return { ...reply, ...(env.isProd && !env.exposeOtp ? {} : { devOtp: otpCode }) };
+  return { ...reply, ...devOtpReply(otpCode, user.email ? 'email' : 'none') };
 }
 
 /** Sets a new password with the code from [requestPasswordReset]. Works for accounts made

@@ -6,6 +6,7 @@ import { eventRatingMap, spRatingMap } from '../../lib/ratings.js';
 import { visibleMembersWhere } from '../members/members.service.js';
 import { pointsPerReferralFor } from '../referrals/referrals.service.js';
 import { audienceWhere } from '../../lib/audience.js';
+import { providerPlaceWhere, providerReach, servingFirstPage, type ProviderReach } from '../../lib/serviceAreas.js';
 // Circular with feed.service, which imports this module's scope helpers — safe because both
 // sides only call each other's functions at request time, never while loading.
 import { decorateDiscussions } from '../feed/feed.service.js';
@@ -140,6 +141,7 @@ async function countByScope(
   userId: number,
   ctx: ScopeContext,
   overrideAreaId: number | null,
+  reach: ProviderReach,
 ): Promise<ScopeCounts> {
   const keyOf: Record<string, string> = {};
   const unique = new Map<string, Record<string, unknown>>();
@@ -159,7 +161,8 @@ async function countByScope(
         // Only what the viewer is in the audience of (BUG-115), like the lists themselves.
         AND: [audienceWhere('creator', userId, ctx)],
       };
-      const spWhere = { ...(has ? { address: filter } : {}), AND: [visibleProfileWhere(ctx)] };
+      // Providers as their lists find them (serviceable pincodes over the whole city).
+      const spWhere = { ...providerPlaceWhere(filter, reach), AND: [visibleProfileWhere(ctx)] };
       const [sps, events, groups] = await Promise.all([
         prisma.profile.count({
           where: { user: { id: { not: userId }, userType: 'service_provider', isActive: true }, ...spWhere },
@@ -184,11 +187,11 @@ async function countByScope(
  *  scope and how many providers offer each. Counted across every provider in scope rather
  *  than derived from the 8 returned items, so the badge is a real total and the busiest
  *  services lead — the client can only see whichever handful the page happened to include. */
-async function countByService(userId: number, spWhere: Record<string, unknown>, take = 6) {
+async function countByService(spWhere: Record<string, unknown>, take = 6) {
   const grouped = await prisma.profileServiceType.groupBy({
     by: ['subcategoryId'],
     where: {
-      profile: { user: { id: { not: userId }, userType: 'service_provider', isActive: true }, ...spWhere },
+      profile: spWhere,
       // Every category ends in an "Other" catch-all. It is a real subcategory providers pick,
       // but as a browse shortcut it says nothing, and it outranks named services often enough
       // to take one of the three visible slots.
@@ -225,9 +228,10 @@ export async function getHomeFeed(userId: number, opts: { scope?: HomeScope; are
   const hasFilter = Object.keys(addressFilter).length > 0;
   const cityId = ctx.cityId;
 
-  const [city, viewer] = await Promise.all([
+  const [city, viewer, reach] = await Promise.all([
     cityId ? prisma.city.findUnique({ where: { id: cityId }, select: { id: true, name: true, state: true } }) : null,
     viewerCoords(userId),
+    providerReach(userId),
   ]);
 
   // Groups, workshops and discussions also follow their "Post in" / "Members from" audience
@@ -241,8 +245,13 @@ export async function getHomeFeed(userId: number, opts: { scope?: HomeScope; are
     AND: [audienceWhere('user', userId, ctx)],
   };
   // Providers the viewer may see (Profile visibility) — the list, its count and the service
-  // badges all use this, so the numbers match the list behind them.
-  const spCityWhere = { ...(hasFilter ? { address: addressFilter } : {}), AND: [visibleProfileWhere(ctx)] };
+  // badges all use this, so the numbers match the list behind them. Over the whole city it
+  // follows serviceable pincodes (lib/serviceAreas.ts).
+  const spCityWhere = {
+    user: { id: { not: userId }, userType: 'service_provider', isActive: true },
+    ...providerPlaceWhere(addressFilter, reach),
+    AND: [visibleProfileWhere(ctx)],
+  };
   // Same rule as the Members list, so the tile's number matches the list behind it.
   const memberWhere = visibleMembersWhere(userId, ctx, addressFilter);
 
@@ -278,30 +287,32 @@ export async function getHomeFeed(userId: number, opts: { scope?: HomeScope; are
           _count: { select: { attendees: true } },
         },
       }),
-      prisma.profile.findMany({
-        where: { user: { id: { not: userId }, userType: 'service_provider', isActive: true }, ...spCityWhere },
-        orderBy: { createdAt: 'desc' },
-        // Home shows 3 by default, but tapping a service shortcut filters this same list
-        // client-side against the shortcut's badge count — too small a page and the list
-        // comes up visibly short of the number on the badge.
-        take: 20,
-        include: {
-          // All approved services: a card shows the first + N, and a service shortcut filters
-          // on any of them (BUG-099).
-          serviceTypes: { where: { subcategory: { isActive: true } }, include: { subcategory: true } },
-          _count: { select: { ratings: true } },
-          ...providerLocationInclude,
-        },
-      }),
+      // Those who serve the viewer's pincode first, then the rest; each newest first.
+      // Home shows 3 by default, but tapping a service shortcut filters this same list
+      // client-side against the shortcut's badge count — too small a page and the list
+      // comes up visibly short of the number on the badge.
+      servingFirstPage(spCityWhere, reach.servingViewer, { skip: 0, take: 20 }, (w, skip, take) =>
+        prisma.profile.findMany({
+          where: w,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take,
+          include: {
+            // All approved services: a card shows the first + N, and a service shortcut
+            // filters on any of them (BUG-099).
+            serviceTypes: { where: { subcategory: { isActive: true } }, include: { subcategory: true } },
+            _count: { select: { ratings: true } },
+            ...providerLocationInclude,
+          },
+        }),
+      ).then((page) => page.items),
       prisma.interestGroup.count({ where: { isActive: true, ...cityWhere } }),
       prisma.event.count({ where: { isActive: true, date: { gte: todayInIndia() }, ...cityWhere } }),
-      prisma.profile.count({
-        where: { user: { id: { not: userId }, userType: 'service_provider', isActive: true }, ...spCityWhere },
-      }),
+      prisma.profile.count({ where: spCityWhere }),
       prisma.profile.count({ where: memberWhere }),
       prisma.userStats.findUnique({ where: { userId } }),
-      countByScope(userId, ctx, overrideAreaId),
-      countByService(userId, spCityWhere),
+      countByScope(userId, ctx, overrideAreaId, reach),
+      countByService(spCityWhere),
     ]);
 
   // Same rating lookups the Discover lists use, so a card shows the same stars on both.
@@ -313,6 +324,7 @@ export async function getHomeFeed(userId: number, opts: { scope?: HomeScope; are
 
   // What a referral earns this member now: set per city in the admin portal.
   const pointsPerReferral = await pointsPerReferralFor(userId);
+  const servingSet = new Set(reach.servingViewer);
 
   return {
     city,
@@ -341,6 +353,7 @@ export async function getHomeFeed(userId: number, opts: { scope?: HomeScope; are
         ...withPublicLocation(p, viewer),
         ratingAvg: spRatings.get(p.id)?.avg ?? null,
         ratingCount: spRatings.get(p.id)?.count ?? p._count.ratings,
+        servesYou: servingSet.has(p.id),
       })),
       services: spServices,
     },

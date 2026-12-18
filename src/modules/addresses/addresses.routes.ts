@@ -22,6 +22,7 @@ import {
   bulkMasterSchema,
   listAddressDocsSchema,
   cityFieldsSchema,
+  setCitySchema,
 } from './addresses.schema.js';
 
 export const addressesRouter = Router();
@@ -72,6 +73,16 @@ addressesRouter.post(
     // A new address needs its own proof: the checklist drops back.
     await recomputeCompletionForUser(req.auth!.sub);
     ok(res, address, 201);
+  }),
+);
+
+// The city alone (sign-up "Skip for now"): no address, so the checklist doesn't change.
+addressesRouter.post(
+  '/city',
+  authenticate('user'),
+  validate({ body: setCitySchema }),
+  asyncHandler(async (req, res) => {
+    ok(res, await service.setCityOnly(req.auth!.sub, req.body.cityId));
   }),
 );
 

@@ -27,6 +27,8 @@ export const registerSchema = z
     userType: z.enum(['resident', 'service_provider', 'business_listing']).default('resident'),
     referralCode: z.string().optional(),
     referralSourceId: z.coerce.number().int().optional(),
+    // The sign-up code emailed by /auth/otp/request (purpose registration).
+    otp: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code').optional(),
   })
   .refine((d) => d.email || d.mobile, {
     message: 'Either email or mobile is required',

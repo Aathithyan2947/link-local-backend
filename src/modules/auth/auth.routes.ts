@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { validate } from '../../middleware/validate.js';
 import { authenticate } from '../../middleware/auth.js';
-import { attemptLimiter, codeRequestLimiter } from '../../lib/authLimits.js';
+import { attemptLimiter, codeRequestLimiter, signUpCodeLimiter } from '../../lib/authLimits.js';
 import * as controller from './auth.controller.js';
 import {
   adminLoginSchema,
@@ -16,7 +16,7 @@ import {
 
 export const authRouter = Router();
 
-authRouter.post('/register', validate({ body: registerSchema }), controller.register);
+authRouter.post('/register', signUpCodeLimiter, validate({ body: registerSchema }), controller.register);
 authRouter.post('/login', attemptLimiter, validate({ body: loginSchema }), controller.login);
 authRouter.post('/otp/request', codeRequestLimiter, validate({ body: otpRequestSchema }), controller.requestOtp);
 authRouter.post('/otp/verify', attemptLimiter, validate({ body: otpVerifySchema }), controller.verifyOtp);
