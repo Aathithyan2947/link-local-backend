@@ -5,7 +5,6 @@ import { validate } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ok } from '../../utils/http.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { prisma } from '../../lib/prisma.js';
 import { upload } from '../../middleware/upload.js';
 import { uploadMedia } from '../../lib/storage.js';
 import * as service from './profiles.service.js';
@@ -45,21 +44,20 @@ profilesRouter.get('/me', auth, asyncHandler(async (req, res) => ok(res, await s
 // "Complete your profile": the Profile tab's meter and its checklist, worked out fresh.
 profilesRouter.get('/me/completion', auth, asyncHandler(async (req, res) => ok(res, await service.getMyCompletion(req.auth!.sub))));
 
-// Resident vs Service Provider selection (after address, per PRD).
+// Resident vs Service Provider: the sign-up role step, "Offer your services" and "Stop offering
+// services" later. `offerServicesLater`: a resident who might offer services in future.
 profilesRouter.patch(
   '/me/user-type',
   auth,
-  validate({ body: z.object({ userType: z.enum(['resident', 'service_provider', 'business_listing']) }) }),
-  asyncHandler(async (req, res) => {
-    const u = await prisma.user.update({
-      where: { id: req.auth!.sub },
-      data: { userType: req.body.userType },
-      select: { id: true, userType: true },
-    });
-    // A provider's checklist has more steps than a resident's.
-    await service.recomputeCompletionForUser(req.auth!.sub);
-    ok(res, u);
+  validate({
+    body: z.object({
+      userType: z.enum(['resident', 'service_provider', 'business_listing']),
+      offerServicesLater: z.boolean().optional(),
+    }),
   }),
+  asyncHandler(async (req, res) =>
+    ok(res, await service.setUserType(req.auth!.sub, req.body.userType, req.body.offerServicesLater)),
+  ),
 );
 
 profilesRouter.patch(

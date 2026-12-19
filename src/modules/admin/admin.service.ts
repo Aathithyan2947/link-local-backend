@@ -6,10 +6,15 @@ import { ApiError } from '../../utils/ApiError.js';
 import { hashPassword } from '../../utils/password.js';
 
 export async function listMembers(
-  params: PaginationParams & { q?: string; userType?: string; status?: string },
+  params: PaginationParams & { q?: string; userType?: string; status?: string; interest?: string },
 ) {
   const where: Record<string, unknown> = {};
   if (params.userType) where.userType = params.userType;
+  // "May offer services later": residents only (one who converted shows as a provider instead).
+  if (params.interest === 'later') {
+    where.userType = 'resident';
+    where.offerServicesLaterAt = { not: null };
+  }
   if (params.status === 'active') where.isActive = true;
   if (params.status === 'inactive') where.isActive = false;
   if (params.status === 'blocked') where.isBlocked = true;
@@ -35,6 +40,7 @@ export async function listMembers(
         isActive: true,
         isBlocked: true,
         createdAt: true,
+        offerServicesLaterAt: true,
         profile: {
           select: {
             name: true,
@@ -84,6 +90,7 @@ export async function getMemberDetail(userId: number) {
       isBlocked: true,
       referralCode: true,
       createdAt: true,
+      offerServicesLaterAt: true,
       profile: {
         select: {
           name: true,
@@ -120,6 +127,7 @@ export async function getMemberDetail(userId: number) {
     isBlocked: u.isBlocked,
     referralCode: u.referralCode,
     createdAt: u.createdAt,
+    offerServicesLaterAt: u.offerServicesLaterAt,
     photoUrl: p?.photoUrl ?? null,
     aboutMe: p?.aboutMe ?? null,
     gender: p?.gender ?? null,
@@ -394,10 +402,12 @@ export async function getReports() {
 }
 
 export async function getDashboard() {
-  const [residents, serviceProviders, events, groups, posts, pendingDocs, pendingVerifications] =
+  const [residents, serviceProviders, offerServicesLater, events, groups, posts, pendingDocs, pendingVerifications] =
     await Promise.all([
       prisma.user.count({ where: { userType: 'resident' } }),
       prisma.user.count({ where: { userType: 'service_provider' } }),
+      // Residents who said "maybe later" to offering services (the Members filter's rule).
+      prisma.user.count({ where: { userType: 'resident', offerServicesLaterAt: { not: null } } }),
       prisma.event.count(),
       prisma.interestGroup.count(),
       prisma.post.count(),
@@ -408,7 +418,7 @@ export async function getDashboard() {
     ]);
 
   return {
-    members: { residents, serviceProviders, total: residents + serviceProviders },
+    members: { residents, serviceProviders, offerServicesLater, total: residents + serviceProviders },
     events,
     groups,
     posts,

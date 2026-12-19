@@ -166,6 +166,8 @@ export async function getMe(userId: number) {
         },
       },
       stats: true,
+      // A resident who said "maybe later" to offering services (Home asks them again).
+      offerServicesLaterAt: true,
     },
   });
   if (!user) throw ApiError.notFound('User not found');

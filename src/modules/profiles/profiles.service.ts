@@ -1086,6 +1086,41 @@ export async function getMyCompletion(userId: number): Promise<ProfileCompletion
   return { profileId: profile.id, ...(await recomputeCompletion(profile.id))! };
 }
 
+/** Orders a provider is done with; any other status (placed / requested, accepted / confirmed,
+ *  in_progress, delivered, refund_requested) still needs them. */
+const CLOSED_ORDER_STATUSES = ['completed', 'cancelled', 'rejected'];
+
+/**
+ * Resident or service provider: the sign-up role step, "Offer your services" and "Stop offering
+ * services". A resident who might offer services later ([offerServicesLater]) gets the date
+ * recorded once; it stays when they become a provider, so the admin can see who joined as a
+ * resident and converted. A provider going back to resident keeps their service and answers
+ * (lists only show providers, so they drop out), but not while orders or bookings they provide
+ * are still open.
+ */
+export async function setUserType(userId: number, userType: string, offerServicesLater?: boolean) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { userType: true, offerServicesLaterAt: true, profile: { select: { id: true } } },
+  });
+  if (!user) throw ApiError.notFound('User not found');
+  if (user.userType === 'service_provider' && userType !== 'service_provider' && user.profile) {
+    const open = await prisma.order.count({
+      where: { spProfileId: user.profile.id, status: { notIn: CLOSED_ORDER_STATUSES } },
+    });
+    if (open > 0) throw new ApiError(409, 'Finish or cancel your open orders first.', undefined, 'OPEN_ORDERS');
+  }
+  const laterNow = userType === 'resident' && offerServicesLater === true && !user.offerServicesLaterAt;
+  const updated = await prisma.user.update({
+    where: { id: userId },
+    data: { userType, ...(laterNow ? { offerServicesLaterAt: new Date() } : {}) },
+    select: { id: true, userType: true, offerServicesLaterAt: true },
+  });
+  // A provider's checklist has more steps than a resident's.
+  await recomputeCompletionForUser(userId);
+  return updated;
+}
+
 /**
  * Recompute after a change made outside this module (address, proof, role, onboarding), so
  * the admin panel's copy stays current. Bookkeeping: it never fails the request.

@@ -19,6 +19,8 @@ const membersQuery = paginationSchema.extend({
   q: z.string().optional(),
   userType: z.enum(['resident', 'service_provider', 'business_listing']).optional(),
   status: z.enum(['active', 'inactive', 'blocked']).optional(),
+  // Residents who said "maybe later" to offering services at sign-up.
+  interest: z.enum(['later']).optional(),
 });
 
 const memberStatusSchema = z.object({
