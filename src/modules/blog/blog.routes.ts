@@ -9,6 +9,7 @@ import { ok, paginated } from '../../utils/http.js';
 import { paginationSchema } from '../../utils/pagination.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { writeAudit } from '../admin/audit.js';
+import { effectiveType, uploadRefused } from '../../lib/fileSniff.js';
 import { requestWebsiteRebuild } from '../../lib/websiteRebuild.js';
 import * as service from './blog.service.js';
 
@@ -76,7 +77,8 @@ adminBlogRouter.post(
   upload.single('file'),
   asyncHandler(async (req, res) => {
     if (!req.file) throw ApiError.badRequest('file is required');
-    if (!req.file.mimetype.startsWith('image/')) throw ApiError.badRequest('Only images can be added to posts');
+    const type = await effectiveType(req.file.buffer, req.file.mimetype);
+    if (!type?.startsWith('image/')) throw uploadRefused('Only images can be added to posts', type);
     const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'blog' });
     ok(res, { url }, 201);
   }),

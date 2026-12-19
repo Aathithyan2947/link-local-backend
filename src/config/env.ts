@@ -13,7 +13,8 @@ const envSchema = z.object({
   JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
   JWT_REFRESH_EXPIRES_IN: z.string().default('30d'),
   CORS_ORIGINS: z.string().default('*'),
-  MAX_UPLOAD_MB: z.coerce.number().default(10),
+  // Photos are shrunk to 1600 px when stored; the limit is for what arrives (a full-size PNG).
+  MAX_UPLOAD_MB: z.coerce.number().default(20),
   CLOUDINARY_CLOUD_NAME: z.string().min(1, 'CLOUDINARY_CLOUD_NAME is required'),
   CLOUDINARY_API_KEY: z.string().min(1, 'CLOUDINARY_API_KEY is required'),
   CLOUDINARY_API_SECRET: z.string().min(1, 'CLOUDINARY_API_SECRET is required'),

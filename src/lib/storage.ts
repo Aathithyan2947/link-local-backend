@@ -10,6 +10,7 @@ import sharp from 'sharp';
 import { env } from '../config/env.js';
 import { logger } from './logger.js';
 import { destroyByUrl as destroyCloudinary, uploadBuffer } from './cloudinary.js';
+import { effectiveType, NOT_A_PHOTO, uploadRefused } from './fileSniff.js';
 
 /**
  * Uploaded files: Amazon S3 on AWS (MEDIA_STORAGE=s3), Cloudinary elsewhere. Callers store the
@@ -26,7 +27,9 @@ const MAX_SIDE = 1600;
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 
 let s3: S3Client | undefined;
-const client = () => (s3 ??= new S3Client({ region: env.MEDIA_REGION }));
+// Path-style only with a local stand-in for S3 (AWS_ENDPOINT_URL_S3, tests); never set on AWS.
+const client = () =>
+  (s3 ??= new S3Client({ region: env.MEDIA_REGION, forcePathStyle: Boolean(process.env.AWS_ENDPOINT_URL_S3) }));
 const exec = promisify(execFile);
 
 export interface UploadInput {
@@ -91,26 +94,46 @@ async function put(key: string, body: Buffer, contentType: string) {
 
 const folderName = (folder: string) => folder.replace(/^link-local\//, '').replace(/[^a-z0-9-]/gi, '-');
 
-/** Stores an upload and returns what to save: a public URL, or "s3:<key>" for a private file. */
-export async function uploadMedia(input: UploadInput): Promise<{ url: string }> {
+/** Files other than photos that may be stored. */
+const ACCEPTED_FILES = ['application/pdf', 'video/mp4', 'video/quicktime'];
+
+/**
+ * Stores an upload and returns what to save: a public URL, or "s3:<key>" for a private file,
+ * with what the file turned out to be. The bytes decide that, not the app's label (see
+ * [effectiveType]); something that should be a photo but can't be read as one is refused (400).
+ */
+export async function uploadMedia(input: UploadInput): Promise<{ url: string; type: string }> {
+  const type = await effectiveType(input.buffer, input.mimeType);
+  if (!type) throw uploadRefused(NOT_A_PHOTO);
+  if (!type.startsWith('image/') && !ACCEPTED_FILES.includes(type)) {
+    throw uploadRefused(`Unsupported file type: ${type}`, type);
+  }
   if (env.MEDIA_STORAGE !== 's3') {
     const { url } = await uploadBuffer(input.buffer, { folder: `link-local/${folderName(input.folder)}` });
-    return { url };
+    return { url, type };
   }
-  const isPhoto = input.mimeType.startsWith('image/');
-  const isVideo = input.mimeType.startsWith('video/');
-  const prepared = isPhoto ? await preparePhoto(input.buffer) : null;
-  const ext = prepared?.ext ?? EXT[input.mimeType] ?? 'bin';
+  const isPhoto = type.startsWith('image/');
+  const isVideo = type.startsWith('video/');
+  let prepared: Awaited<ReturnType<typeof preparePhoto>> | null = null;
+  if (isPhoto) {
+    try {
+      prepared = await preparePhoto(input.buffer);
+    } catch {
+      // e.g. an iPhone HEIC (HEVC), which this server's image library can't decode.
+      throw uploadRefused(NOT_A_PHOTO, type);
+    }
+  }
+  const ext = prepared?.ext ?? EXT[type] ?? 'bin';
   const now = new Date();
   const stem = `${input.private ? 'private' : 'public'}/${folderName(input.folder)}/${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, '0')}/${randomBytes(12).toString('hex')}`;
   const key = `${stem}.${ext}`;
 
-  await put(key, prepared?.body ?? input.buffer, prepared?.type ?? input.mimeType);
+  await put(key, prepared?.body ?? input.buffer, prepared?.type ?? type);
   if (isVideo) {
     const poster = await videoPoster(input.buffer, ext);
     if (poster) await put(`${stem}.jpg`, poster, 'image/jpeg');
   }
-  return { url: input.private ? `${PRIVATE_PREFIX}${key}` : `${env.MEDIA_PUBLIC_BASE_URL}/${key}` };
+  return { url: input.private ? `${PRIVATE_PREFIX}${key}` : `${env.MEDIA_PUBLIC_BASE_URL}/${key}`, type };
 }
 
 /** The S3 key behind a stored value, when it's one of ours. */
