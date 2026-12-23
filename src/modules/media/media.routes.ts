@@ -29,7 +29,7 @@ mediaRouter.post(
   authenticate('user'),
   upload.single('file'),
   asyncHandler(async (req, res) => {
-    if (!req.file) throw ApiError.badRequest('file is required');
+    if (!req.file) throw ApiError.badRequest('Choose a file to upload.');
     const folder = resolveMediaFolder(req.body.type);
     const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder });
     ok(res, { url }, 201);
@@ -43,7 +43,7 @@ mediaRouter.post(
   upload.array('files', 10),
   asyncHandler(async (req, res) => {
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
-    if (files.length === 0) throw ApiError.badRequest('at least one file is required');
+    if (files.length === 0) throw ApiError.badRequest('Choose a file to upload.');
     const folder = resolveMediaFolder(req.body.type);
     const results = await Promise.all(files.map((f) => uploadMedia({ buffer: f.buffer, mimeType: f.mimetype, folder })));
     ok(res, { urls: results.map((r) => r.url) }, 201);

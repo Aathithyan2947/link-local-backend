@@ -38,7 +38,7 @@ export const refresh = asyncHandler(async (req: Request, res: Response) => {
   try {
     payload = verifyRefreshToken(req.body.refreshToken);
   } catch {
-    throw ApiError.unauthorized('Invalid refresh token');
+    throw ApiError.unauthorized('Please log in again.');
   }
   // Outside the try: a disabled account must surface as its own 403, not "Invalid refresh token".
   ok(res, await authService.refreshAccessToken(payload));

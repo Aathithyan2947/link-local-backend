@@ -106,7 +106,7 @@ export async function uploadMedia(input: UploadInput): Promise<{ url: string; ty
   const type = await effectiveType(input.buffer, input.mimeType);
   if (!type) throw uploadRefused(NOT_A_PHOTO);
   if (!type.startsWith('image/') && !ACCEPTED_FILES.includes(type)) {
-    throw uploadRefused(`Unsupported file type: ${type}`, type);
+    throw uploadRefused('Choose a photo, a PDF or an MP4 video.', type);
   }
   if (env.MEDIA_STORAGE !== 's3') {
     const { url } = await uploadBuffer(input.buffer, { folder: `link-local/${folderName(input.folder)}` });

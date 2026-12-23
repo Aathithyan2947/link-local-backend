@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/prisma.js';
+import { startReminders } from './lib/reminders.js';
 import { startReconciliation } from './modules/payments/payments.service.js';
 
 async function main() {
@@ -12,6 +13,7 @@ async function main() {
     logger.info(`Payments: ${env.PAYMENTS_MODE}`);
   });
   startReconciliation();
+  startReminders();
 
   const shutdown = async (signal: string) => {
     logger.info(`${signal} received, shutting down...`);

@@ -22,16 +22,16 @@ export const authenticate =
   (...allowed: TokenPayload['principal'][]) =>
   (req: Request, _res: Response, next: NextFunction) => {
     const token = extractToken(req);
-    if (!token) return next(ApiError.unauthorized('Missing access token'));
+    if (!token) return next(ApiError.unauthorized('Please log in again.'));
     try {
       const payload = verifyAccessToken(token);
       if (allowed.length && !allowed.includes(payload.principal)) {
-        return next(ApiError.forbidden('Insufficient privileges'));
+        return next(ApiError.forbidden("You don't have access to this."));
       }
       req.auth = payload;
       next();
     } catch {
-      next(ApiError.unauthorized('Invalid or expired token'));
+      next(ApiError.unauthorized('Please log in again.'));
     }
   };
 

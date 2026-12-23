@@ -171,7 +171,7 @@ async function buildItemRows(
 ) {
   const productIds = items.map((i) => i.productId);
   const products = await prisma.spProduct.findMany({ where: { id: { in: productIds }, profileId: spProfileId } });
-  if (products.length !== new Set(productIds).size) throw ApiError.badRequest('One or more items are unavailable');
+  if (products.length !== new Set(productIds).size) throw ApiError.badRequest('Something in your cart is no longer available. Remove it and try again.');
   const priceOf = new Map(products.map((p) => [p.id, Number(p.price ?? 0)]));
   return items.map((i) => {
     const qty = i.quantity && i.quantity > 0 ? i.quantity : 1;
@@ -201,7 +201,7 @@ export type OrderQuote = OrderFees & { advancePercent: number; advanceAmount: nu
 
 export async function quoteOrder(data: QuoteInput): Promise<OrderQuote> {
   const sp = await prisma.profile.findUnique({ where: { id: data.spProfileId }, select: { id: true } });
-  if (!sp) throw ApiError.notFound('Service provider not found');
+  if (!sp) throw ApiError.notFound('This provider is no longer available');
 
   if (data.orderKind === 'booking') {
     const rate = await requireRate(data.spProfileId, data.rateType);
@@ -251,7 +251,7 @@ export async function placeOrder(buyerId: number, data: PlaceOrderInput) {
     where: { id: data.spProfileId },
     select: { id: true, userId: true, name: true },
   });
-  if (!sp) throw ApiError.notFound('Service provider not found');
+  if (!sp) throw ApiError.notFound('This provider is no longer available');
   if (sp.userId === buyerId) throw ApiError.badRequest('You cannot order from yourself');
 
   const itemRows = await buildItemRows(data.spProfileId, data.items);
@@ -321,13 +321,13 @@ const RATE_LABEL: Record<string, string> = { per_session: 'per session', monthly
 async function requireRate(spProfileId: number, rateType?: string): Promise<number> {
   if (!rateType) throw ApiError.badRequest('Pick a rate');
   const rate = await prisma.spRate.findFirst({ where: { profileId: spProfileId, rateType, isActive: true } });
-  if (!rate) throw ApiError.badRequest('That rate is unavailable');
+  if (!rate) throw ApiError.badRequest('This price option is no longer available. Pick another.');
   return Number(rate.amount);
 }
 
 export async function placeBooking(buyerId: number, data: PlaceBookingInput) {
   const sp = await prisma.profile.findUnique({ where: { id: data.spProfileId }, select: { id: true, userId: true } });
-  if (!sp) throw ApiError.notFound('Service provider not found');
+  if (!sp) throw ApiError.notFound('This provider is no longer available');
   if (sp.userId === buyerId) throw ApiError.badRequest('You cannot book yourself');
 
   const rateAmount = await requireRate(data.spProfileId, data.rateType);
@@ -387,7 +387,7 @@ export async function placeBooking(buyerId: number, data: PlaceBookingInput) {
  */
 export async function createDirectPayment(buyerId: number, spProfileId: number, amount: number) {
   const sp = await prisma.profile.findUnique({ where: { id: spProfileId }, select: { id: true, userId: true } });
-  if (!sp) throw ApiError.notFound('Service provider not found');
+  if (!sp) throw ApiError.notFound('This provider is no longer available');
   if (sp.userId === buyerId) throw ApiError.badRequest('You cannot pay yourself');
 
   // Cosmetic context on the order only — best-effort, never blocks creation.
@@ -439,7 +439,7 @@ async function lockSlot(
 // ── Reads ────────────────────────────────────────────────────
 export async function getOrder(id: number, viewerId: number) {
   const order = await prisma.order.findUnique({ where: { id }, include: orderInclude });
-  if (!order) throw ApiError.notFound('Order not found');
+  if (!order) throw ApiError.notFound("We couldn't find this order");
   if (order.buyerId !== viewerId && order.spProfile.userId !== viewerId) {
     throw ApiError.forbidden('You cannot view this order');
   }
@@ -450,7 +450,7 @@ export async function getOrder(id: number, viewerId: number) {
 /** When the member last opened Payments. Stored on the user so every device agrees. */
 export async function paymentsSeen(userId: number) {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { paymentsSeenAt: true } });
-  if (!user) throw ApiError.notFound('User not found');
+  if (!user) throw ApiError.notFound('This person is no longer on Link Local');
   return { seenAt: user.paymentsSeenAt };
 }
 
@@ -486,17 +486,19 @@ async function requireSpOrder(orderId: number, spUserId: number) {
     where: { id: orderId },
     include: { spProfile: { select: { userId: true } } },
   });
-  if (!order) throw ApiError.notFound('Order not found');
-  if (order.spProfile.userId !== spUserId) throw ApiError.forbidden('Not your order');
+  if (!order) throw ApiError.notFound("We couldn't find this order");
+  if (order.spProfile.userId !== spUserId) throw ApiError.forbidden("You can't change this order.");
   return order;
 }
+
+const statusWords = (status: string) => status.replace(/_/g, ' ');
 
 /** SP accepts: product placed→confirmed; booking requested→accepted (buyer then pays). */
 export async function acceptOrder(orderId: number, spUserId: number) {
   const order = await requireSpOrder(orderId, spUserId);
   const isBooking = order.orderKind === 'booking';
   const from = isBooking ? 'requested' : 'placed';
-  if (order.status !== from) throw ApiError.badRequest(`Cannot accept an order that is ${order.status}`);
+  if (order.status !== from) throw ApiError.badRequest(`You can't accept this order: it's already ${statusWords(order.status)}.`);
   const updated = await prisma.order.update({
     where: { id: orderId },
     data: {
@@ -521,7 +523,7 @@ export async function acceptOrder(orderId: number, spUserId: number) {
 export async function rejectOrder(orderId: number, spUserId: number, reason?: string) {
   const order = await requireSpOrder(orderId, spUserId);
   if (['completed', 'cancelled', 'rejected'].includes(order.status)) {
-    throw ApiError.badRequest(`Cannot reject an order that is ${order.status}`);
+    throw ApiError.badRequest(`You can't decline this order: it's already ${statusWords(order.status)}.`);
   }
   const updated = await prisma.order.update({
     where: { id: orderId },
@@ -556,11 +558,11 @@ export async function updateOrderStatus(orderId: number, actorUserId: number, st
     where: { id: orderId },
     include: { spProfile: { select: { userId: true } } },
   });
-  if (!order) throw ApiError.notFound('Order not found');
+  if (!order) throw ApiError.notFound("We couldn't find this order");
 
   const isBuyer = order.buyerId === actorUserId;
   const isSp = order.spProfile.userId === actorUserId;
-  if (!isBuyer && !isSp) throw ApiError.forbidden('Not your order');
+  if (!isBuyer && !isSp) throw ApiError.forbidden("You can't change this order.");
 
   // Buyers may only cancel; SPs drive the fulfilment flow.
   if (status === 'cancelled') {
@@ -568,7 +570,7 @@ export async function updateOrderStatus(orderId: number, actorUserId: number, st
   } else if (!isSp) {
     throw ApiError.forbidden('Only the seller can update this order');
   } else if (!STATUS_FLOW.includes(status)) {
-    throw ApiError.badRequest('Invalid status');
+    throw ApiError.badRequest("This order can't be changed that way.");
   }
 
   const updated = await prisma.order.update({
@@ -596,7 +598,7 @@ export async function updateOrderStatus(orderId: number, actorUserId: number, st
   await emitNotification({
     userId: notifyUser,
     title: 'Order update',
-    body: `Order #${orderId} is now ${status.replace('_', ' ')}`,
+    body: `Order #${orderId} is now ${statusWords(status)}`,
     type: 'order_update',
     entityType: 'order',
     entityId: orderId,
@@ -643,14 +645,14 @@ async function payableOrder(orderId: number, buyerId: number) {
     where: { id: orderId },
     include: { spProfile: { select: { userId: true } } },
   });
-  if (!order) throw ApiError.notFound('Order not found');
-  if (order.buyerId !== buyerId) throw ApiError.forbidden('Not your order');
+  if (!order) throw ApiError.notFound("We couldn't find this order");
+  if (order.buyerId !== buyerId) throw ApiError.forbidden("You can't change this order.");
   if (order.status === 'cancelled' || order.status === 'rejected') {
-    throw ApiError.badRequest(`This order was ${order.status}, so it can't be paid`);
+    throw ApiError.badRequest(`This order was ${statusWords(order.status)}, so it can't be paid`);
   }
   // A booking must be accepted by the SP before the resident can pay.
   if (order.orderKind === 'booking' && order.status !== 'accepted') {
-    throw ApiError.badRequest('This booking is not ready for payment yet');
+    throw ApiError.badRequest("You can pay once the provider accepts this booking.");
   }
   return order;
 }

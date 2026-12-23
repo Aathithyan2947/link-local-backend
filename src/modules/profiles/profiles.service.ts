@@ -47,7 +47,7 @@ import type {
 /** Returns the profile row for a user, or throws 404. */
 async function requireProfile(userId: number) {
   const profile = await prisma.profile.findUnique({ where: { userId } });
-  if (!profile) throw ApiError.notFound('Profile not found');
+  if (!profile) throw ApiError.notFound('This profile is no longer available');
   return profile;
 }
 
@@ -79,7 +79,7 @@ export async function getMyProfile(userId: number) {
       completion: true,
     },
   });
-  if (!profile) throw ApiError.notFound('Profile not found');
+  if (!profile) throw ApiError.notFound('This profile is no longer available');
   const providerKind = await resolveProviderKind(profile.id);
   const { hasMenu, hasDateBooking } = await resolveProviderFeatures(profile.id);
   return { ...profile, address: withReadableAddress(profile.address), providerKind, hasMenu, hasDateBooking };
@@ -134,7 +134,7 @@ export async function getPublicProfile(profileId: number, viewerUserId: number) 
       privacy: { select: { profileVisibility: true, contactVisibility: true } },
     },
   });
-  if (!profile) throw ApiError.notFound('Profile not found');
+  if (!profile) throw ApiError.notFound('This profile is no longer available');
   const userId = profile.userId;
   const isOwner = viewerUserId === userId;
 
@@ -356,7 +356,7 @@ export async function updateEmail(userId: number, email: string | null, code?: s
     orderBy: { createdAt: 'desc' },
   });
   if (!token || token.otpCode !== code || token.email?.toLowerCase() !== email.toLowerCase()) {
-    throw ApiError.badRequest('Invalid or expired code', { code: ['Invalid or expired code'] });
+    throw ApiError.badRequest('That code is wrong or has expired.', { code: ['That code is wrong or has expired.'] });
   }
   const [, updated] = await prisma.$transaction([
     prisma.otpToken.update({ where: { id: token.id }, data: { isUsed: true } }),
@@ -378,7 +378,7 @@ export async function updatePhone(userId: number, mobile: string | null) {
 
 export async function changePassword(userId: number, currentPassword: string | undefined, newPassword: string) {
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { passwordHash: true } });
-  if (!user) throw ApiError.notFound('User not found');
+  if (!user) throw ApiError.notFound('This person is no longer on Link Local');
   if (user.passwordHash) {
     if (!currentPassword || !(await verifyPassword(currentPassword, user.passwordHash))) {
       throw ApiError.unauthorized('Current password is incorrect.');
@@ -399,7 +399,7 @@ export async function addMedia(userId: number, mediaType: 'photo' | 'video', url
 /** Records a profile share in the unified entity_shares log. */
 export async function shareProfile(userId: number, profileId: number, channel?: string) {
   const profile = await prisma.profile.findUnique({ where: { id: profileId }, select: { id: true } });
-  if (!profile) throw ApiError.notFound('Profile not found');
+  if (!profile) throw ApiError.notFound('This profile is no longer available');
   await prisma.entityShare.create({
     data: { userId, entityType: 'profile', entityId: profileId, sharingChannel: channel ?? 'in_app' },
   });
@@ -409,7 +409,7 @@ export async function shareProfile(userId: number, profileId: number, channel?: 
 // ── Abuse reports ──────────────────────────────────────────────
 export async function reportProfile(reporterId: number, profileId: number, input: z.infer<typeof reportProfileSchema>) {
   const profile = await prisma.profile.findUnique({ where: { id: profileId }, select: { userId: true } });
-  if (!profile) throw ApiError.notFound('Profile not found');
+  if (!profile) throw ApiError.notFound('This profile is no longer available');
   return prisma.abuseReport.create({
     data: {
       reportedBy: reporterId,
@@ -503,7 +503,7 @@ async function resolveProfessionMasterId(input: z.infer<typeof professionSchema>
     });
     return existing?.id ?? (await prisma.professionMaster.create({ data: { category, isActive: false } })).id;
   }
-  throw ApiError.badRequest('professionMasterId or category required');
+  throw ApiError.badRequest('Choose or type a profession.');
 }
 
 export async function addProfession(userId: number, input: z.infer<typeof professionSchema>) {
@@ -596,7 +596,7 @@ export async function addHobby(userId: number, input: z.infer<typeof hobbySchema
     hobbyMasterId = master.id;
     customHobby = input.customHobby;
   }
-  if (!hobbyMasterId) throw ApiError.badRequest('hobbyMasterId or customHobby required');
+  if (!hobbyMasterId) throw ApiError.badRequest('Choose or type a hobby.');
   return prisma.profileHobby.create({
     data: { profileId: profile.id, hobbyMasterId, customHobby },
     include: { hobbyMaster: true },
@@ -652,7 +652,7 @@ export async function suggestOfferHelp(userId: number) {
       hobbies: { include: { hobbyMaster: true } },
     },
   });
-  if (!profile) throw ApiError.notFound('Profile not found');
+  if (!profile) throw ApiError.notFound('This profile is no longer available');
 
   const skills: string[] = [];
   for (const p of profile.professions) if (p.professionMaster?.category) skills.push(p.professionMaster.category.toLowerCase());
@@ -1016,6 +1016,9 @@ const notificationPrefDefaults = {
   alertMessages: true,
   alertOrders: true,
   alertPayments: true,
+  alertComments: true,
+  alertEvents: true,
+  alertGroups: true,
 };
 
 function pickNotificationPrefs(row: typeof notificationPrefDefaults | null | undefined) {
@@ -1027,6 +1030,9 @@ function pickNotificationPrefs(row: typeof notificationPrefDefaults | null | und
         alertMessages: row.alertMessages,
         alertOrders: row.alertOrders,
         alertPayments: row.alertPayments,
+        alertComments: row.alertComments,
+        alertEvents: row.alertEvents,
+        alertGroups: row.alertGroups,
       }
     : notificationPrefDefaults;
 }
@@ -1103,7 +1109,7 @@ export async function setUserType(userId: number, userType: string, offerService
     where: { id: userId },
     select: { userType: true, offerServicesLaterAt: true, profile: { select: { id: true } } },
   });
-  if (!user) throw ApiError.notFound('User not found');
+  if (!user) throw ApiError.notFound('This person is no longer on Link Local');
   if (user.userType === 'service_provider' && userType !== 'service_provider' && user.profile) {
     const open = await prisma.order.count({
       where: { spProfileId: user.profile.id, status: { notIn: CLOSED_ORDER_STATUSES } },

@@ -4,7 +4,7 @@ import { ApiError } from '../../utils/ApiError.js';
 export async function blockUser(blockerId: number, blockedId: number, reason?: string) {
   if (blockerId === blockedId) throw ApiError.badRequest("You can't block yourself.");
   const target = await prisma.user.findUnique({ where: { id: blockedId }, select: { id: true } });
-  if (!target) throw ApiError.notFound('User not found');
+  if (!target) throw ApiError.notFound('This person is no longer on Link Local');
   return prisma.blockedUser.upsert({
     where: { blockerId_blockedId: { blockerId, blockedId } },
     update: { reason, blockScope: 'full' },

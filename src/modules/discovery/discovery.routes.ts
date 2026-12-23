@@ -327,6 +327,19 @@ groupsRouter.get(
     res.status(200).json({ success: true, data: members, meta: { hiddenCount } });
   }),
 );
+groupsRouter.get(
+  '/:id/requests',
+  authenticate('user'),
+  asyncHandler(async (req, res) => ok(res, await service.listGroupRequests(Number(req.params.id), req.auth!.sub))),
+);
+groupsRouter.post(
+  '/:id/requests/:userId',
+  authenticate('user'),
+  validate({ body: z.object({ approve: z.boolean() }) }),
+  asyncHandler(async (req, res) =>
+    ok(res, await service.decideGroupRequest(Number(req.params.id), req.auth!.sub, Number(req.params.userId), req.body.approve)),
+  ),
+);
 groupsRouter.post(
   '/:id/mute',
   authenticate('user'),

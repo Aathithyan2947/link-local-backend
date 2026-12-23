@@ -301,6 +301,8 @@ async function applyRouteProduct(userId: number, p: GatewayRouteProduct) {
         title: 'Payouts are on',
         body: 'Your bank account is verified. Payments you receive now reach it automatically.',
         type: 'payment',
+        entityType: 'payout',
+        entityId: userId,
       });
     } else if (p.activationStatus === 'needs_clarification') {
       await emitNotification({
@@ -308,6 +310,8 @@ async function applyRouteProduct(userId: number, p: GatewayRouteProduct) {
         title: 'Payout details needed',
         body: 'Razorpay needs a correction to your payout details. Open Payouts in your profile.',
         type: 'payment',
+        entityType: 'payout',
+        entityId: userId,
       });
     }
   }

@@ -59,6 +59,8 @@ export interface PushMessage {
   data: Record<string, string>;
   /** The app icon badge on iOS: the unread count. */
   badge?: number;
+  /** Android: replaces the notification still showing with the same tag. */
+  tag?: string;
 }
 
 export type PushResult = 'sent' | 'invalid_token' | 'failed';
@@ -79,9 +81,9 @@ export async function sendPushMessage(m: PushMessage): Promise<PushResult> {
           data: m.data,
           android: {
             priority: 'HIGH',
-            notification: { channel_id: 'linklocal_default', icon: 'ic_stat_linklocal', color: '#0E7C4F' },
+            notification: { channel_id: 'linklocal_default', icon: 'ic_stat_linklocal', color: '#0E7C4F', ...(m.tag ? { tag: m.tag } : {}) },
           },
-          apns: { payload: { aps: { sound: 'default', ...(m.badge !== undefined ? { badge: m.badge } : {}) } } },
+          apns: { payload: { aps: { sound: 'default', ...(m.tag ? { 'thread-id': m.tag } : {}), ...(m.badge !== undefined ? { badge: m.badge } : {}) } } },
         },
       }),
       signal: AbortSignal.timeout(10_000),

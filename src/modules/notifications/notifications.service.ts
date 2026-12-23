@@ -17,7 +17,7 @@ export async function unreadCount(userId: number) {
 
 export async function markRead(userId: number, id: number) {
   const n = await prisma.notification.findUnique({ where: { id } });
-  if (!n || n.userId !== userId) throw ApiError.notFound('Notification not found');
+  if (!n || n.userId !== userId) throw ApiError.notFound('This notification is no longer available');
   return prisma.notification.update({ where: { id }, data: { isRead: true } });
 }
 

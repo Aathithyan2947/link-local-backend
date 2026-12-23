@@ -145,7 +145,7 @@ export async function getPost(id: number, userId: number) {
       },
     },
   });
-  if (!post) throw ApiError.notFound('Post not found');
+  if (!post) throw ApiError.notFound('This post is no longer available');
   const [liked, access] = await Promise.all([
     prisma.postLike.findFirst({ where: { postId: id, userId } }),
     groupAccess(id, userId),
@@ -220,7 +220,7 @@ export async function createPost(
  */
 export async function setPostLike(userId: number, postId: number, liked: boolean) {
   const post = await prisma.post.findUnique({ where: { id: postId }, select: { id: true } });
-  if (!post) throw ApiError.notFound('Post not found');
+  if (!post) throw ApiError.notFound('This post is no longer available');
   await assertCanInteract(postId, userId);
   if (liked) {
     const existing = await prisma.postLike.findFirst({ where: { postId, userId }, select: { id: true } });
@@ -246,7 +246,7 @@ export async function addComment(
   parentCommentId?: number,
 ) {
   const post = await prisma.post.findUnique({ where: { id: postId }, select: { userId: true, notifyReplies: true } });
-  if (!post) throw ApiError.notFound('Post not found');
+  if (!post) throw ApiError.notFound('This post is no longer available');
   await assertCanInteract(postId, userId);
 
   // Replies are one level deep: a reply to a reply joins its top-level comment's thread.
@@ -269,7 +269,7 @@ export async function addComment(
         userId: target.userId,
         title: 'New reply',
         body: comment.slice(0, 80),
-        type: 'message',
+        type: 'comment',
         entityType: 'post',
         entityId: postId,
       });
@@ -286,7 +286,7 @@ export async function addComment(
       userId: post.userId,
       title: parent ? 'New reply' : 'New comment',
       body: comment.slice(0, 80),
-      type: 'message',
+      type: 'comment',
       entityType: 'post',
       entityId: postId,
     });
@@ -297,7 +297,7 @@ export async function addComment(
 /** Sets the viewer's like on a comment or reply to `liked` (idempotent, like `setPostLike`). */
 export async function setCommentLike(userId: number, commentId: number, liked: boolean) {
   const comment = await prisma.postComment.findUnique({ where: { id: commentId }, select: { postId: true } });
-  if (!comment) throw ApiError.notFound('Comment not found');
+  if (!comment) throw ApiError.notFound('This comment is no longer available');
   await assertCanInteract(comment.postId, userId);
 
   const where = { ...COMMENT_LIKE, entityId: commentId, userId };
@@ -361,7 +361,7 @@ export async function listComments(
     where: { id: postId },
     select: { id: true, _count: { select: { comments: true } } },
   });
-  if (!post) throw ApiError.notFound('Post not found');
+  if (!post) throw ApiError.notFound('This post is no longer available');
   const { skip, take } = toPrismaPagination(params);
 
   let ids: number[];
@@ -416,7 +416,7 @@ export async function listComments(
 /** A comment's replies, oldest first, for expanding its thread in the comments panel. */
 export async function listReplies(commentId: number, userId: number) {
   const parent = await prisma.postComment.findUnique({ where: { id: commentId }, select: { id: true } });
-  if (!parent) throw ApiError.notFound('Comment not found');
+  if (!parent) throw ApiError.notFound('This comment is no longer available');
   const replies = await prisma.postComment.findMany({
     where: { parentCommentId: commentId },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -504,7 +504,7 @@ export async function assertCanSharePost(postId: number, userId: number) {
     where: { id: postId },
     select: { isActive: true, sharingAllowed: true },
   });
-  if (!post || !post.isActive) throw ApiError.notFound('Post not found');
+  if (!post || !post.isActive) throw ApiError.notFound('This post is no longer available');
   if (!post.sharingAllowed) throw ApiError.forbidden("This post can't be shared");
   await assertCanInteract(postId, userId);
 }

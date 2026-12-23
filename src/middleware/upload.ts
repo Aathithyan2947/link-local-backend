@@ -14,6 +14,6 @@ export const upload = multer({
   limits: { fileSize: env.MAX_UPLOAD_MB * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (file.mimetype.startsWith('image/') || ALLOWED.includes(file.mimetype)) cb(null, true);
-    else cb(ApiError.badRequest(`Unsupported file type: ${file.mimetype}`));
+    else cb(ApiError.badRequest('Choose a photo, a PDF or an MP4 video.'));
   },
 });

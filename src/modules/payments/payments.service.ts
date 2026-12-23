@@ -129,7 +129,7 @@ export async function createIntent(userId: number, input: { purpose: PaymentPurp
 
 export async function getIntent(userId: number, intentId: number) {
   const intent = await prisma.paymentIntent.findUnique({ where: { id: intentId } });
-  if (!intent || intent.userId !== userId) throw ApiError.notFound('Payment not found');
+  if (!intent || intent.userId !== userId) throw ApiError.notFound("We couldn't find this payment");
   return intentView(intent);
 }
 
@@ -144,8 +144,8 @@ export async function verifyIntent(
   input: { gatewayOrderId: string; gatewayPaymentId: string; signature?: string },
 ) {
   const intent = await prisma.paymentIntent.findUnique({ where: { id: intentId } });
-  if (!intent || intent.userId !== userId) throw ApiError.notFound('Payment not found');
-  if (intent.gatewayOrderId !== input.gatewayOrderId) throw ApiError.badRequest('This payment is for a different checkout');
+  if (!intent || intent.userId !== userId) throw ApiError.notFound("We couldn't find this payment");
+  if (intent.gatewayOrderId !== input.gatewayOrderId) throw ApiError.badRequest("This payment doesn't match what you're paying for. Please start again.");
 
   const gateway = paymentGateway();
   let payment: GatewayPayment;
@@ -153,10 +153,10 @@ export async function verifyIntent(
     payment = mockCapture(intent.gatewayOrderId);
   } else {
     if (!input.signature || !paymentSignatureValid(input.gatewayOrderId, input.gatewayPaymentId, input.signature)) {
-      throw ApiError.badRequest('The payment could not be verified');
+      throw ApiError.badRequest("We couldn't confirm this payment. Check your payments before you pay again.");
     }
     payment = await gateway.fetchPayment(input.gatewayPaymentId);
-    if (payment.order_id !== intent.gatewayOrderId) throw ApiError.badRequest('The payment could not be verified');
+    if (payment.order_id !== intent.gatewayOrderId) throw ApiError.badRequest("We couldn't confirm this payment. Check your payments before you pay again.");
   }
   if (payment.status === 'captured') await fulfil(intent.id, payment);
   else if (payment.status === 'failed') await markFailed(intent.gatewayOrderId, payment.error_description ?? 'Payment failed');
@@ -338,27 +338,31 @@ async function refundGatewayPayment(intentId: number, payment: GatewayPayment, r
 }
 
 /**
- * Refunds every gateway payment on an order/event/group (e.g. the seller declined the order).
- * Never throws: a failure is logged and the payment stays "paid" for an admin to refund by hand.
+ * Refunds every gateway payment on an order/event/group (e.g. the seller declined the order), or
+ * only [userId]'s (e.g. a declined request to join a group). Never throws: a failure is logged and
+ * the payment stays "paid" for an admin to refund by hand; false then.
  */
-export async function refundEntityPayments(purpose: PaymentPurpose, entityId: number, reason: string) {
+export async function refundEntityPayments(purpose: PaymentPurpose, entityId: number, reason: string, userId?: number): Promise<boolean> {
   let intents: { id: number }[];
   try {
     intents = await prisma.paymentIntent.findMany({
-      where: { purpose, entityId, status: { in: ['paid', 'partially_refunded'] }, gateway: { not: 'free' }, amountPaise: { gt: 0 } },
+      where: { purpose, entityId, userId, status: { in: ['paid', 'partially_refunded'] }, gateway: { not: 'free' }, amountPaise: { gt: 0 } },
       select: { id: true },
     });
   } catch (err) {
     logger.error({ err, purpose, entityId }, 'looking up payments to refund failed');
-    return;
+    return false;
   }
+  let all = true;
   for (const { id } of intents) {
     try {
       await refundIntent(id, { reason, initiatedBy: 'system' });
     } catch (err) {
       logger.error({ err, intentId: id, purpose, entityId }, 'automatic refund failed');
+      all = false;
     }
   }
+  return all;
 }
 
 // ── Webhooks ───────────────────────────────────────────────────
@@ -573,7 +577,7 @@ export async function adminGetPayment(id: number) {
       },
     },
   });
-  if (!intent) throw ApiError.notFound('Payment not found');
+  if (!intent) throw ApiError.notFound("We couldn't find this payment");
   const label = await entityLabels([intent]);
   // The admin portal links the refund admin to these names.
   const adminIds = intent.refunds.map((r) => r.adminId).filter((a): a is number => a !== null);

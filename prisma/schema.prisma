@@ -736,6 +736,9 @@ model ProfilePrivacySetting {
   alertMessages                Boolean @default(true) @map("alert_messages")
   alertOrders                  Boolean @default(true) @map("alert_orders")
   alertPayments                Boolean @default(true) @map("alert_payments")
+  alertComments                Boolean @default(true) @map("alert_comments")
+  alertEvents                  Boolean @default(true) @map("alert_events")
+  alertGroups                  Boolean @default(true) @map("alert_groups")
   profileVisibilityCircleId    Int?    @map("profile_visibility_circle_id")
   searchVisibilityCircleId     Int?    @map("search_visibility_circle_id")
   nameVisibilityCircleId       Int?    @map("name_visibility_circle_id")
@@ -1430,7 +1433,7 @@ model InterestGroupMember {
   id            Int       @id @default(autoincrement())
   groupId       Int       @map("group_id")
   userId        Int       @map("user_id")
-  status        String // joined | exited | pending_approval
+  status        String // joined | exited | pending_approval | declined
   paymentStatus String?   @map("payment_status") // paid | unpaid | refunded
   joinedAt      DateTime  @default(now()) @map("joined_at")
   /// Per-member notification mute for this group.
@@ -1583,11 +1586,16 @@ model Message {
   isRead              Boolean  @default(false) @map("is_read")
   isDeletedBySender   Boolean  @default(false) @map("is_deleted_by_sender")
   isDeletedByReceiver Boolean  @default(false) @map("is_deleted_by_receiver")
+  /// The id the sender's phone gave it, so sending again after a lost reply can't make a second.
+  clientId            String?  @map("client_id")
   createdAt           DateTime @default(now()) @map("created_at")
 
   sender   User @relation("MessageSender", fields: [senderId], references: [id])
   receiver User @relation("MessageReceiver", fields: [receiverId], references: [id])
 
+  @@unique([senderId, clientId])
+  @@index([conversationId, id])
+  @@index([receiverId, isRead])
   @@map("messages")
 }
 
@@ -1825,10 +1833,15 @@ model Notification {
   entityId         Int?     @map("entity_id")
   isRead           Boolean  @default(false) @map("is_read")
   isPushed         Boolean  @default(false) @map("is_pushed")
+  /// Set on what must reach a member only once (e.g. one event's reminder).
+  dedupeKey        String?  @map("dedupe_key")
   createdAt        DateTime @default(now()) @map("created_at")
 
   user User @relation(fields: [userId], references: [id])
 
+  @@unique([userId, dedupeKey])
+  @@index([userId, createdAt])
+  @@index([userId, isRead])
   @@map("notifications")
 }
 

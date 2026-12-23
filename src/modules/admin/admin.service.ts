@@ -1,5 +1,6 @@
 import { prisma } from '../../lib/prisma.js';
 import { readableUrl } from '../../lib/storage.js';
+import { tellApproved, tellRejected, verifiedAmong } from '../../lib/verification.js';
 import { creditVerifiedReferrals } from '../referrals/referrals.service.js';
 import { buildMeta, type PaginationParams, toPrismaPagination } from '../../utils/pagination.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -153,6 +154,7 @@ export async function getMemberDetail(userId: number) {
 }
 
 export async function setMemberStatus(userId: number, patch: { isActive?: boolean; isBlocked?: boolean; isVerified?: boolean }) {
+  const verified = await verifiedAmong([userId]);
   const member = await prisma.user.update({
     where: { id: userId },
     data: patch,
@@ -160,6 +162,7 @@ export async function setMemberStatus(userId: number, patch: { isActive?: boolea
   });
   // A verified member's referrer earns their points.
   if (patch.isVerified === true) await creditVerifiedReferrals([userId]);
+  if (patch.isVerified === true && !verified.has(userId)) await tellApproved(userId);
   return member;
 }
 
@@ -232,6 +235,7 @@ export async function reviewVerification(
   adminId: number,
   rejectionReason?: string,
 ) {
+  const verified = await verifiedAmong([userId]);
   await prisma.profileVerification.create({
     data: {
       userId,
@@ -249,6 +253,8 @@ export async function reviewVerification(
   });
   // A verified member's referrer earns their points.
   if (status === 'approved') await creditVerifiedReferrals([userId]);
+  if (status === 'rejected') await tellRejected(userId, rejectionReason);
+  else if (!verified.has(userId)) await tellApproved(userId);
   return { userId, status };
 }
 

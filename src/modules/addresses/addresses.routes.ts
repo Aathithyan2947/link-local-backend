@@ -99,7 +99,7 @@ addressesRouter.post(
   authenticate('user'),
   upload.single('document'),
   asyncHandler(async (req, res) => {
-    if (!req.file) throw ApiError.badRequest('document file is required');
+    if (!req.file) throw ApiError.badRequest('Choose a document to upload.');
     const docType = (req.body.docType as string) || 'other';
     const description = (req.body.description as string)?.trim() || undefined;
     // Private: only the owner and admins see a proof, through signed links.

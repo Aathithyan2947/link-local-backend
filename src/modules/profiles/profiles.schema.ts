@@ -264,6 +264,9 @@ export const notificationPrefsSchema = z.object({
   alertMessages: z.boolean().optional(),
   alertOrders: z.boolean().optional(),
   alertPayments: z.boolean().optional(),
+  alertComments: z.boolean().optional(),
+  alertEvents: z.boolean().optional(),
+  alertGroups: z.boolean().optional(),
 });
 
 export const updateEmailSchema = z.object({

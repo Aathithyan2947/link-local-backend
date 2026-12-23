@@ -21,7 +21,7 @@ export const validate =
       next();
     } catch (err) {
       if (err instanceof ZodError) {
-        next(ApiError.badRequest('Validation failed', err.flatten().fieldErrors));
+        next(ApiError.badRequest(err.issues[0]?.message ?? 'Please check what you entered.', err.flatten().fieldErrors));
       } else {
         next(err);
       }

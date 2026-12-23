@@ -1,5 +1,6 @@
 import { prisma } from '../../lib/prisma.js';
 import { readableUrl, withReadableAddress } from '../../lib/storage.js';
+import { tellApproved, tellRejected, verifiedAmong } from '../../lib/verification.js';
 import { creditVerifiedReferrals } from '../referrals/referrals.service.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { buildMeta, type PaginationParams, toPrismaPagination } from '../../utils/pagination.js';
@@ -17,11 +18,11 @@ import type {
 async function resolveAreaId(input: CreateAddressInput): Promise<number> {
   if (input.areaId) {
     const area = await prisma.area.findUnique({ where: { id: input.areaId } });
-    if (!area) throw ApiError.badRequest('Invalid areaId');
+    if (!area) throw ApiError.badRequest('Choose an area from the list.');
     return area.id;
   }
   const city = await prisma.city.findUnique({ where: { id: input.cityId } });
-  if (!city) throw ApiError.badRequest('Invalid cityId');
+  if (!city) throw ApiError.badRequest('Choose a city from the list.');
 
   const areaName = input.areaName?.trim() || input.suburb?.trim() || 'General';
   const existing = await prisma.area.findFirst({
@@ -58,7 +59,7 @@ async function setPrimaryCity(userId: number, cityId: number) {
  */
 export async function setCityOnly(userId: number, cityId: number) {
   const profile = await prisma.profile.findUnique({ where: { userId }, select: { addressId: true } });
-  if (!profile) throw ApiError.notFound('Profile not found');
+  if (!profile) throw ApiError.notFound('This profile is no longer available');
   const city = await prisma.city.findUnique({ where: { id: cityId }, select: { id: true, name: true, isActive: true } });
   if (!city || !city.isActive) {
     throw ApiError.badRequest('Pick a city from the list', { cityId: ['Pick a city from the list'] });
@@ -72,7 +73,7 @@ export async function setCityOnly(userId: number, cityId: number) {
 
 export async function createAddressForUser(userId: number, input: CreateAddressInput) {
   const profile = await prisma.profile.findUnique({ where: { userId } });
-  if (!profile) throw ApiError.notFound('Profile not found');
+  if (!profile) throw ApiError.notFound('This profile is no longer available');
 
   // The chosen city is authoritative: a pin outside its service area is rejected
   // here too, not only in the app, so no address is filed under the wrong city.
@@ -510,6 +511,7 @@ export async function listAddressDocs(params: { page: number; pageSize: number; 
 }
 
 export async function reviewAddressDoc(docId: number, status: 'approved' | 'rejected', adminId: number) {
+  const before = await prisma.addressVerificationDoc.findUnique({ where: { id: docId }, select: { status: true } });
   const doc = await prisma.addressVerificationDoc.update({
     where: { id: docId },
     data: { status, reviewedBy: adminId, reviewedAt: new Date() },
@@ -525,10 +527,15 @@ export async function reviewAddressDoc(docId: number, status: 'approved' | 'reje
   });
   const userIds = doc.address.profiles.map((p) => p.userId);
   if (userIds.length) {
+    const verified = await verifiedAmong(userIds);
     await prisma.user.updateMany({
       where: { id: { in: userIds } },
       data: { isVerified: approvedCount > 0 },
     });
+    for (const userId of userIds) {
+      if (approvedCount > 0 && !verified.has(userId)) await tellApproved(userId);
+      if (approvedCount === 0 && status === 'rejected' && before?.status !== 'rejected') await tellRejected(userId);
+    }
     // Verified members' referrers earn their points.
     if (approvedCount > 0) await creditVerifiedReferrals(userIds);
   }
@@ -638,7 +645,7 @@ export async function bulkMaster(input: BulkMasterInput, adminId: number) {
 /** Admin-created master locality (created already approved). */
 export async function createMaster(input: CreateMasterInput, adminId: number) {
   const city = await prisma.city.findUnique({ where: { id: input.cityId } });
-  if (!city) throw ApiError.badRequest('Invalid cityId');
+  if (!city) throw ApiError.badRequest('Choose a city from the list.');
   const created = await prisma.addressMaster.create({
     data: {
       cityId: input.cityId,
@@ -664,7 +671,7 @@ export async function createMaster(input: CreateMasterInput, adminId: number) {
 export async function updateMaster(id: number, input: UpdateMasterInput) {
   if (input.cityId) {
     const city = await prisma.city.findUnique({ where: { id: input.cityId } });
-    if (!city) throw ApiError.badRequest('Invalid cityId');
+    if (!city) throw ApiError.badRequest('Choose a city from the list.');
   }
   const updated = await prisma.addressMaster.update({
     where: { id },
@@ -723,7 +730,7 @@ export async function getCityAddressFields(cityId: number): Promise<AddressField
 /** Replaces a city's address-form config. */
 export async function saveCityAddressFields(cityId: number, fields: AddressFieldConfig[]) {
   const city = await prisma.city.findUnique({ where: { id: cityId } });
-  if (!city) throw ApiError.badRequest('Invalid cityId');
+  if (!city) throw ApiError.badRequest('Choose a city from the list.');
 
   await prisma.$transaction([
     prisma.cityAddressField.deleteMany({ where: { cityId } }),

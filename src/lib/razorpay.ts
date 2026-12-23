@@ -261,7 +261,7 @@ function mockGateway(): PaymentGateway {
     fetchPayment: async (paymentId) => {
       const known = mockPayments.get(paymentId);
       if (known) return known;
-      throw ApiError.badRequest('Unknown payment');
+      throw ApiError.badRequest("We couldn't find this payment.");
     },
     fetchOrderPayments: async (orderId) => [...mockPayments.values()].filter((p) => p.order_id === orderId),
     refund: async (paymentId, { amountPaise }) => ({ id: id('rfnd'), payment_id: paymentId, amount: amountPaise, status: 'processed' }),

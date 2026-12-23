@@ -14,7 +14,7 @@ import * as service from './payments.service.js';
 
 const idOf = (raw: unknown) => {
   const id = Number(raw);
-  if (!Number.isInteger(id) || id < 1) throw ApiError.badRequest('Invalid payment id');
+  if (!Number.isInteger(id) || id < 1) throw ApiError.badRequest("We couldn't find this payment.");
   return id;
 };
 

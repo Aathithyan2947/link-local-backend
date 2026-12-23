@@ -27,8 +27,10 @@ import {
   type HomeScope,
 } from '../home/home.service.js';
 import { bumpUserStats } from '../../lib/stats.js';
-import { emitNotification } from '../../lib/notify.js';
+import { logger } from '../../lib/logger.js';
+import { emitNotification, emitToMany } from '../../lib/notify.js';
 import { mockCharge } from '../../lib/payments.js';
+import { refundEntityPayments } from '../payments/payments.service.js';
 import { decorateDiscussions } from '../feed/feed.service.js';
 import { resolveCoupon, redeemCoupon } from '../../lib/coupons.js';
 import { computeOpenSlots } from '../../lib/slots.js';
@@ -182,7 +184,7 @@ export async function getEvent(id: number, viewerId?: number) {
       _count: { select: { attendees: { where: { status: 'joined' } } } },
     },
   });
-  if (!event) throw ApiError.notFound('Event not found');
+  if (!event) throw ApiError.notFound('This event is no longer available');
 
   // Reviews, the rating and the dates come from the whole series, the main event and its child
   // events (BUG-121), so a new date shows the reviews of the earlier ones.
@@ -380,12 +382,8 @@ async function notifyEventChange(eventId: number, title: string, body: string, a
     where: { eventId, status: { in: SIGNED_UP } },
     select: { userId: true },
   });
-  const userIds = new Set([...attendees.map((a) => a.userId), ...also]);
-  await Promise.all(
-    [...userIds].map((userId) =>
-      emitNotification({ userId, title, body, type: 'event_update', entityType: 'event', entityId: eventId }),
-    ),
-  );
+  const userIds = [...attendees.map((a) => a.userId), ...also];
+  await emitToMany(userIds, { title, body, type: 'event_update', entityType: 'event', entityId: eventId });
 }
 
 /** Two events of one series can't start at the same moment. [msg] is the host's wording. */
@@ -469,7 +467,7 @@ export async function cloneEvent(eventId: number, userId: number, data: CloneEve
     where: { id: eventId },
     select: { id: true, parentEventId: true, creatorId: true, isActive: true },
   });
-  if (!source?.isActive) throw ApiError.notFound('Event not found');
+  if (!source?.isActive) throw ApiError.notFound('This event is no longer available');
   const main = await prisma.event.findUnique({ where: { id: eventSeriesId(source) }, include: { rawMaterials: true } });
   if (source.creatorId !== userId || main?.creatorId !== userId) {
     throw ApiError.forbidden('Only the host can create a child event');
@@ -527,7 +525,7 @@ export async function cloneEvent(eventId: number, userId: number, data: CloneEve
 
 export async function updateEvent(eventId: number, userId: number, data: Partial<CreateEventInput>) {
   const event = await prisma.event.findUnique({ where: { id: eventId } });
-  if (!event) throw ApiError.notFound('Event not found');
+  if (!event) throw ApiError.notFound('This event is no longer available');
   if (event.creatorId !== userId) throw ApiError.forbidden('Only the host can edit this event');
   await assertAudienceFits(userId, data.audience);
 
@@ -605,7 +603,7 @@ export async function rescheduleEvent(eventId: number, data: { date: string; sta
     where: { id: eventId },
     select: { id: true, title: true, creatorId: true, parentEventId: true, date: true, startTime: true },
   });
-  if (!event) throw ApiError.notFound('Event not found');
+  if (!event) throw ApiError.notFound('This event is no longer available');
   const date = parseDate(data.date) ?? event.date;
   const startTime = parseDate(data.startTime);
   if (eventStartsAt(date, startTime).getTime() === eventStartsAt(event.date, event.startTime).getTime()) return null;
@@ -634,7 +632,7 @@ async function eventEntry(eventId: number, userId: number) {
     where: { id: eventId },
     include: { _count: { select: { attendees: { where: { status: 'joined' } } } } },
   });
-  if (!event) throw ApiError.notFound('Event not found');
+  if (!event) throw ApiError.notFound('This event is no longer available');
   if (event.creatorId === userId) throw ApiError.badRequest('You are hosting this event');
   const existing = await prisma.eventAttendee.findFirst({ where: { eventId, userId } });
   if (existing?.status === 'joined' || existing?.status === 'pending_approval') {
@@ -646,6 +644,12 @@ async function eventEntry(eventId: number, userId: number) {
     throw ApiError.badRequest('This event is full');
   }
   return { event, existing, alreadyIn: false };
+}
+
+/** How a notification names a member. */
+async function nameOf(userId: number): Promise<string> {
+  const profile = await prisma.profile.findUnique({ where: { userId }, select: { name: true } });
+  return profile?.name?.trim() || 'Someone';
 }
 
 /** Adds (or re-adds) the attendee — awaiting approval when the host vets attendees. */
@@ -662,7 +666,7 @@ async function admitAttendee(
   await emitNotification({
     userId: event.creatorId,
     title: 'New attendee',
-    body: `Someone joined "${event.title}"`,
+    body: `${await nameOf(userId)} joined "${event.title}"`,
     type: 'event_invite',
     entityType: 'event',
     entityId: event.id,
@@ -755,7 +759,7 @@ export async function rateEvent(
     where: { id: eventId },
     select: { id: true, parentEventId: true, creatorId: true, date: true, startTime: true },
   });
-  if (!event) throw ApiError.notFound('Event not found');
+  if (!event) throw ApiError.notFound('This event is no longer available');
   const attendance = await prisma.eventAttendee.findFirst({ where: { eventId, userId }, select: { status: true } });
   const blocker = eventReviewBlocker(event, userId, attendance);
   if (blocker) throw event.creatorId === userId ? ApiError.forbidden(blocker) : ApiError.badRequest(blocker);
@@ -784,7 +788,7 @@ export async function rateEvent(
 
 export async function requestEventDeletion(eventId: number, userId: number, reason?: string) {
   const event = await prisma.event.findUnique({ where: { id: eventId }, select: { creatorId: true } });
-  if (!event) throw ApiError.notFound('Event not found');
+  if (!event) throw ApiError.notFound('This event is no longer available');
   if (event.creatorId !== userId) throw ApiError.forbidden('Only the host can request deletion');
   return prisma.eventDeletionRequest.create({
     data: { eventId, requestedBy: userId, reason, status: 'pending' },
@@ -904,7 +908,7 @@ export async function getGroup(id: number, viewerId?: number) {
     },
   });
   // A group its admin closed (BUG-081) is gone, even from an old link or notification.
-  if (!group || !group.isActive) throw ApiError.notFound('Group not found');
+  if (!group || !group.isActive) throw ApiError.notFound('This group is no longer available');
 
   const agg = await prisma.interestGroupRating.aggregate({
     where: { groupId: id },
@@ -924,6 +928,11 @@ export async function getGroup(id: number, viewerId?: number) {
     }
   }
 
+  let requestCount = 0;
+  if (viewerId && (isCreator || (await prisma.interestGroupAdmin.count({ where: { groupId: id, userId: viewerId } })) > 0)) {
+    requestCount = await prisma.interestGroupMember.count({ where: { groupId: id, status: 'pending_approval' } });
+  }
+
   const { posts, ...rest } = group;
   // Whoever created the group anchors it to a place; that is what the discussions header names.
   const area = group.creator.profile?.address?.area?.areaName ?? null;
@@ -941,6 +950,8 @@ export async function getGroup(id: number, viewerId?: number) {
     ratingCount: agg._count.rating,
     myMembership,
     isCreator,
+    // How many people wait for an answer, for the group's admins only.
+    requestCount,
   };
 }
 
@@ -1091,7 +1102,7 @@ export async function createGroup(userId: number, data: CreateGroupInput) {
 
 export async function updateGroup(groupId: number, userId: number, data: Partial<CreateGroupInput>) {
   const group = await prisma.interestGroup.findUnique({ where: { id: groupId }, select: { creatorId: true, photoUrl: true } });
-  if (!group) throw ApiError.notFound('Group not found');
+  if (!group) throw ApiError.notFound('This group is no longer available');
   if (group.creatorId !== userId) throw ApiError.forbidden('Only the creator can edit this group');
   await assertAudienceFits(userId, data.audience);
   if (data.maxMembers != null) {
@@ -1115,6 +1126,7 @@ export async function updateGroup(groupId: number, userId: number, data: Partial
       maxMembers: data.maxMembers,
       eligibilityGender: data.eligibilityGender,
       eligibilityMinAge: data.eligibilityMinAge,
+      adminApprovalNeeded: data.adminApprovalNeeded,
     },
     include: groupCardInclude,
   });
@@ -1133,7 +1145,7 @@ async function groupEntry(groupId: number, userId: number) {
     where: { id: groupId },
     include: { _count: { select: { members: { where: { status: 'joined' } } } } },
   });
-  if (!group || !group.isActive) throw ApiError.notFound('Group not found');
+  if (!group || !group.isActive) throw ApiError.notFound('This group is no longer available');
   if (group.creatorId === userId) throw ApiError.badRequest('You created this group');
   const existing = await prisma.interestGroupMember.findFirst({ where: { groupId, userId } });
   if (existing?.status === 'joined' || existing?.status === 'pending_approval') {
@@ -1163,11 +1175,12 @@ async function admitMember(
     select: { muted: true },
   });
   if (!creatorMembership?.muted) {
+    const name = await nameOf(userId);
     await emitNotification({
       userId: group.creatorId,
-      title: 'New member',
-      body: `Someone joined "${group.title}"`,
-      type: 'group_invite',
+      ...(status === 'joined'
+        ? { title: 'New member', body: `${name} joined "${group.title}"`, type: 'group_invite' }
+        : { title: 'Request to join', body: `${name} wants to join "${group.title}". Approve or decline.`, type: 'group_request' }),
       entityType: 'group',
       entityId: group.id,
     });
@@ -1191,7 +1204,7 @@ export async function leaveGroup(groupId: number, userId: number, newAdminUserId
     where: { id: groupId },
     select: { creatorId: true, title: true, isActive: true },
   });
-  if (!group || !group.isActive) throw ApiError.notFound('Group not found');
+  if (!group || !group.isActive) throw ApiError.notFound('This group is no longer available');
   if (group.creatorId === userId) return adminExitGroup(groupId, userId, group.title, newAdminUserId);
   const existing = await prisma.interestGroupMember.findFirst({ where: { groupId, userId } });
   if (!existing) throw ApiError.badRequest('You are not a member');
@@ -1249,6 +1262,81 @@ async function adminExitGroup(groupId: number, userId: number, title: string, ne
   return { exited: true, closed: false, newAdminUserId };
 }
 
+// ── Requests to join (groups with "Approve Members" on) ──────
+
+/** The group, if [userId] runs it (its creator or one of its admins); 403 otherwise. */
+async function requireGroupAdmin(groupId: number, userId: number) {
+  const group = await prisma.interestGroup.findUnique({
+    where: { id: groupId },
+    select: { id: true, title: true, creatorId: true, isActive: true, maxMembers: true, admins: { where: { userId }, select: { id: true } } },
+  });
+  if (!group || !group.isActive) throw ApiError.notFound('This group is no longer available');
+  if (group.creatorId !== userId && group.admins.length === 0) {
+    throw ApiError.forbidden('Only the group admin can see requests to join');
+  }
+  return group;
+}
+
+/** Who is waiting to be let in, longest first. */
+export async function listGroupRequests(groupId: number, adminId: number) {
+  await requireGroupAdmin(groupId, adminId);
+  const rows = await prisma.interestGroupMember.findMany({
+    where: { groupId, status: 'pending_approval' },
+    orderBy: { id: 'asc' },
+    include: { user: { select: { id: true, userType: true, isVerified: true, profile: { select: { id: true, name: true, photoUrl: true } } } } },
+  });
+  return rows.map((r) => ({
+    userId: r.user.id,
+    profileId: r.user.profile?.id ?? null,
+    isServiceProvider: r.user.userType === 'service_provider',
+    name: r.user.profile?.name ?? 'Member',
+    photoUrl: r.user.profile?.photoUrl ?? null,
+    isVerified: r.user.isVerified,
+    hasPaid: r.paymentStatus === 'paid',
+  }));
+}
+
+/** Lets someone in, or turns them down (giving back what they paid), and tells them. */
+export async function decideGroupRequest(groupId: number, adminId: number, userId: number, approve: boolean) {
+  const group = await requireGroupAdmin(groupId, adminId);
+  const request = await prisma.interestGroupMember.findFirst({ where: { groupId, userId, status: 'pending_approval' } });
+  if (!request) throw ApiError.conflict('This request was already answered');
+  if (approve && group.maxMembers) {
+    const joined = await prisma.interestGroupMember.count({ where: { groupId, status: 'joined' } });
+    if (joined >= group.maxMembers) throw ApiError.badRequest('This group is full. Raise its member limit to let more people in.');
+  }
+  // Two admins answering at once: only one answer counts.
+  const { count } = await prisma.interestGroupMember.updateMany({
+    where: { id: request.id, status: 'pending_approval' },
+    data: approve ? { status: 'joined', joinedAt: new Date() } : { status: 'declined' },
+  });
+  if (count !== 1) throw ApiError.conflict('This request was already answered');
+  const paid = request.paymentStatus === 'paid';
+  let refunded = false;
+  if (approve) {
+    await bumpUserStats(userId, { groupsPartOf: 1 });
+  } else if (paid) {
+    refunded = await refundEntityPayments('group', groupId, `your request to join "${group.title}" was declined`, userId);
+    if (refunded) {
+      await prisma.$transaction([
+        prisma.interestGroupMember.update({ where: { id: request.id }, data: { paymentStatus: 'refunded' } }),
+        prisma.interestGroupPayment.updateMany({ where: { groupId, userId, paymentStatus: 'paid' }, data: { paymentStatus: 'refunded' } }),
+      ]);
+    }
+  }
+  const money = !paid ? '' : refunded ? ' Your payment is on its way back to you.' : " Your payment hasn't gone back yet. We're looking into it.";
+  await emitNotification({
+    userId,
+    ...(approve
+      ? { title: 'Request approved', body: `You're now a member of "${group.title}".` }
+      : { title: 'Request declined', body: `Your request to join "${group.title}" was declined.${money}` }),
+    type: 'group_invite',
+    entityType: 'group',
+    entityId: groupId,
+  });
+  return { userId, status: approve ? 'joined' : 'declined' };
+}
+
 /** What joining this paid group costs the user now (with their coupon), checking they can join. */
 export async function groupPaymentQuote(groupId: number, userId: number, couponCode?: string) {
   const { group, existing, alreadyIn } = await groupEntry(groupId, userId);
@@ -1303,7 +1391,7 @@ export async function rateGroup(
   data: { rating: number; review?: string },
 ) {
   const group = await prisma.interestGroup.findUnique({ where: { id: groupId }, select: { id: true, creatorId: true } });
-  if (!group) throw ApiError.notFound('Group not found');
+  if (!group) throw ApiError.notFound('This group is no longer available');
   if (group.creatorId === userId) throw ApiError.forbidden("You can't review your own group");
   const existing = await prisma.interestGroupRating.findFirst({ where: { groupId, userId } });
   if (existing) {
@@ -1322,8 +1410,8 @@ export async function createGroupPost(
   userId: number,
   data: { textContent?: string; media?: { mediaType: string; url: string }[] },
 ) {
-  const group = await prisma.interestGroup.findUnique({ where: { id: groupId }, select: { creatorId: true } });
-  if (!group) throw ApiError.notFound('Group not found');
+  const group = await prisma.interestGroup.findUnique({ where: { id: groupId }, select: { creatorId: true, title: true, isActive: true } });
+  if (!group || !group.isActive) throw ApiError.notFound('This group is no longer available');
   const member = await prisma.interestGroupMember.findFirst({
     where: { groupId, userId, status: 'joined' },
   });
@@ -1341,7 +1429,38 @@ export async function createGroupPost(
   });
   await prisma.interestGroupPost.create({ data: { groupId, postId: post.id } });
   await bumpUserStats(userId, { postsMade: 1 });
+  void notifyGroupPost(groupId, group.title, userId, post.id, data).catch((err) => logger.error({ err, groupId }, 'group post notifications failed'));
   return post;
+}
+
+/** Tells the group's other members about a new post, except those who muted the group and
+ *  anyone who has blocked the author or was blocked by them. */
+async function notifyGroupPost(
+  groupId: number,
+  groupTitle: string,
+  authorId: number,
+  postId: number,
+  data: { textContent?: string; media?: { mediaType: string }[] },
+) {
+  const [members, author] = await Promise.all([
+    prisma.interestGroupMember.findMany({
+      where: {
+        groupId,
+        status: 'joined',
+        muted: false,
+        userId: { not: authorId },
+        user: { blocksInitiated: { none: { blockedId: authorId } }, blocksReceived: { none: { blockerId: authorId } } },
+      },
+      select: { userId: true },
+    }),
+    nameOf(authorId),
+  ]);
+  const text = data.textContent?.trim();
+  const what = text ? text.slice(0, 80) : data.media?.[0]?.mediaType === 'video' ? 'shared a video' : 'shared a photo';
+  await emitToMany(
+    members.map((m) => m.userId),
+    { title: groupTitle, body: text ? `${author}: ${what}` : `${author} ${what}`, type: 'group_post', entityType: 'post', entityId: postId },
+  );
 }
 
 export async function myGroups(userId: number) {
@@ -1494,7 +1613,7 @@ export async function getServiceProvider(id: number, callerId?: number) {
       },
     },
   });
-  if (!sp) throw ApiError.notFound('Service provider not found');
+  if (!sp) throw ApiError.notFound('This provider is no longer available');
   // Their Profile visibility setting decides who may open this page.
   await assertProfileVisible(
     { userId: sp.userId, profileId: sp.id, address: sp.address ? { areaId: sp.address.areaId, apartment: sp.address.apartment } : null },
@@ -1654,7 +1773,7 @@ export async function rateServiceProvider(
     where: { id: profileId },
     select: { id: true, userId: true },
   });
-  if (!profile) throw ApiError.notFound('Service provider not found');
+  if (!profile) throw ApiError.notFound('This provider is no longer available');
   if (profile.userId === raterId) throw ApiError.badRequest('You cannot review your own profile');
 
   const existing = await prisma.serviceProviderRating.findFirst({
@@ -1666,9 +1785,19 @@ export async function rateServiceProvider(
       data: { rating: data.rating, review: data.review ?? null },
     });
   }
-  return prisma.serviceProviderRating.create({
+  const created = await prisma.serviceProviderRating.create({
     data: { profileId, ratedBy: raterId, rating: data.rating, review: data.review ?? null },
   });
+  const words = data.review?.trim();
+  await emitNotification({
+    userId: profile.userId,
+    title: 'New review',
+    body: `${await nameOf(raterId)} gave you ${data.rating} star${data.rating === 1 ? '' : 's'}${words ? `: ${words.slice(0, 80)}` : ''}`,
+    type: 'review',
+    entityType: 'sp_profile',
+    entityId: profileId,
+  });
+  return created;
 }
 
 /** Every review the current user has submitted, across the three entities that support one. */

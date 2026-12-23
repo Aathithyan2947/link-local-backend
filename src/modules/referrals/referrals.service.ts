@@ -205,6 +205,8 @@ export async function creditVerifiedReferrals(userIds: number[]): Promise<void> 
         type: 'referral',
         title: `You earned ${points} points`,
         body: `${r.referredUser?.profile?.name ?? 'A friend you referred'} joined with your code and is now verified.`,
+        entityType: 'referral',
+        entityId: r.id,
       });
     }
   } catch (err) {

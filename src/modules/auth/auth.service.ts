@@ -27,7 +27,7 @@ function issueTokens(payload: TokenPayload) {
 
 /** Admin-blocked or deactivated accounts can't sign in, by any method, or refresh a session. */
 function assertAccountEnabled(account: { isActive: boolean; isBlocked?: boolean }) {
-  if (!account.isActive || account.isBlocked) throw ApiError.forbidden('Account is disabled');
+  if (!account.isActive || account.isBlocked) throw ApiError.forbidden('Your account is turned off.');
 }
 
 function generateReferralCode(name: string): string {
@@ -79,7 +79,7 @@ export async function register(input: RegisterInput) {
       orderBy: { createdAt: 'desc' },
     });
     if (!token || token.otpCode !== otp) {
-      throw ApiError.badRequest('Invalid or expired code', { otp: ['Invalid or expired code'] });
+      throw ApiError.badRequest('That code is wrong or has expired.', { otp: ['That code is wrong or has expired.'] });
     }
     signUpCodeId = token.id;
   }
@@ -122,11 +122,11 @@ async function findByEmail(email: string) {
 export async function login(input: LoginInput) {
   const { identifier, password } = input;
   const user = await findByEmail(identifier);
-  if (!user || !user.passwordHash) throw ApiError.unauthorized('Invalid credentials');
+  if (!user || !user.passwordHash) throw ApiError.unauthorized('Wrong email, mobile number or password.');
   assertAccountEnabled(user);
 
   const valid = await verifyPassword(password, user.passwordHash);
-  if (!valid) throw ApiError.unauthorized('Invalid credentials');
+  if (!valid) throw ApiError.unauthorized('Wrong email, mobile number or password.');
 
   const payload: TokenPayload = { sub: user.id, principal: 'user', userType: user.userType };
   const safeUser = await prisma.user.findUnique({ where: { id: user.id }, select: userPublicSelect });
@@ -170,7 +170,7 @@ export async function getMe(userId: number) {
       offerServicesLaterAt: true,
     },
   });
-  if (!user) throw ApiError.notFound('User not found');
+  if (!user) throw ApiError.notFound('This person is no longer on Link Local');
   // The member's city: their address's, else the one picked without an address (sign-up
   // "Skip for now"), so the app knows the address step is done.
   const addressCity = user.profile?.address?.area?.city;
@@ -183,9 +183,9 @@ export async function getMe(userId: number) {
 
 export async function adminLogin(input: AdminLoginInput) {
   const admin = await prisma.admin.findUnique({ where: { email: input.email } });
-  if (!admin || !admin.isActive) throw ApiError.unauthorized('Invalid credentials');
+  if (!admin || !admin.isActive) throw ApiError.unauthorized('Wrong email or password.');
   const valid = await verifyPassword(input.password, admin.password);
-  if (!valid) throw ApiError.unauthorized('Invalid credentials');
+  if (!valid) throw ApiError.unauthorized('Wrong email or password.');
 
   const payload: TokenPayload = { sub: admin.id, principal: 'admin', role: admin.role ?? undefined };
   const { password: _pw, ...safe } = admin;
@@ -200,7 +200,7 @@ export async function adminLogin(input: AdminLoginInput) {
 export async function refreshAccessToken(payload: TokenPayload) {
   if (payload.principal === 'admin') {
     const admin = await prisma.admin.findUnique({ where: { id: payload.sub }, select: { isActive: true, role: true } });
-    if (!admin) throw ApiError.unauthorized('Invalid refresh token');
+    if (!admin) throw ApiError.unauthorized('Please log in again.');
     assertAccountEnabled(admin);
     return { accessToken: signAccessToken({ sub: payload.sub, principal: 'admin', role: admin.role ?? undefined }) };
   }
@@ -209,7 +209,7 @@ export async function refreshAccessToken(payload: TokenPayload) {
     where: { id: payload.sub },
     select: { isActive: true, isBlocked: true, userType: true },
   });
-  if (!user) throw ApiError.unauthorized('Invalid refresh token');
+  if (!user) throw ApiError.unauthorized('Please log in again.');
   assertAccountEnabled(user);
   return { accessToken: signAccessToken({ sub: payload.sub, principal: 'user', userType: user.userType }) };
 }
@@ -275,7 +275,7 @@ export async function verifyOtp(input: OtpVerifyInput) {
     },
     orderBy: { createdAt: 'desc' },
   });
-  if (!token || token.otpCode !== otp) throw ApiError.unauthorized('Invalid or expired OTP');
+  if (!token || token.otpCode !== otp) throw ApiError.unauthorized("That code is wrong or has expired.");
   await prisma.otpToken.update({ where: { id: token.id }, data: { isUsed: true } });
 
   let user = await prisma.user.findFirst({
@@ -352,7 +352,7 @@ export async function requestPasswordReset(identifier: string) {
 /** Sets a new password with the code from [requestPasswordReset]. Works for accounts made
  *  with a one-time code too (they have no password yet), which can then use email login. */
 export async function resetPassword(input: PasswordResetInput) {
-  const invalid = () => ApiError.badRequest('Invalid or expired code', { otp: ['Invalid or expired code'] });
+  const invalid = () => ApiError.badRequest('That code is wrong or has expired.', { otp: ['That code is wrong or has expired.'] });
   const user = await findByEmail(input.identifier);
   if (!user) throw invalid();
   const token = await prisma.otpToken.findFirst({

@@ -85,7 +85,7 @@ profilesRouter.post(
   auth,
   upload.single('photo'),
   asyncHandler(async (req, res) => {
-    if (!req.file) throw ApiError.badRequest('photo file is required');
+    if (!req.file) throw ApiError.badRequest('Choose a photo to upload.');
     const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'profile-photos' });
     ok(res, await service.setPhoto(req.auth!.sub, url));
   }),
@@ -143,7 +143,7 @@ profilesRouter.post(
   auth,
   upload.single('file'),
   asyncHandler(async (req, res) => {
-    if (!req.file) throw ApiError.badRequest('file is required');
+    if (!req.file) throw ApiError.badRequest('Choose a file to upload.');
     const mediaType = req.body.mediaType === 'video' ? 'video' : 'photo';
     const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'work-gallery' });
     ok(res, await service.addMedia(req.auth!.sub, mediaType, url), 201);
@@ -217,7 +217,7 @@ profilesRouter.post(
   auth,
   upload.single('file'),
   asyncHandler(async (req, res) => {
-    if (!req.file) throw ApiError.badRequest('file is required');
+    if (!req.file) throw ApiError.badRequest('Choose a file to upload.');
     const { url } = await uploadMedia({ buffer: req.file.buffer, mimeType: req.file.mimetype, folder: 'custom-fields' });
     ok(res, { url }, 201);
   }),

@@ -5,8 +5,11 @@ import { ApiError } from '../utils/ApiError.js';
 import { env } from '../config/env.js';
 import { logger } from '../lib/logger.js';
 
-export function notFoundHandler(req: Request, _res: Response, next: NextFunction) {
-  next(ApiError.notFound(`Route not found: ${req.method} ${req.originalUrl}`));
+const SERVER_ERROR = 'Something went wrong on our side. Please try again in a minute.';
+
+export function notFoundHandler(_req: Request, _res: Response, next: NextFunction) {
+  // Usually an app build older or newer than this server. The request log has the route.
+  next(ApiError.notFound("This isn't available. Please update the app and try again."));
 }
 
 /**
@@ -34,6 +37,9 @@ function logRefusedUpload(req: Request, err: unknown) {
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction) {
+  // The phone lost its connection before its whole request arrived: there is nobody to answer and
+  // nothing wrong here. The request log notes it as aborted.
+  if (req.destroyed && !req.complete) return;
   logRefusedUpload(req, err);
   if (err instanceof ApiError) {
     return res
@@ -43,16 +49,13 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
 
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     if (err.code === 'P2002') {
-      const target = (err.meta?.target as string[] | undefined)?.join(', ');
-      return res
-        .status(409)
-        .json({ success: false, message: `Duplicate value for ${target ?? 'unique field'}` });
+      return res.status(409).json({ success: false, message: 'That already exists.' });
     }
     if (err.code === 'P2025') {
-      return res.status(404).json({ success: false, message: 'Record not found' });
+      return res.status(404).json({ success: false, message: "This isn't available any more." });
     }
     if (err.code === 'P2003') {
-      return res.status(400).json({ success: false, message: 'Related record does not exist' });
+      return res.status(400).json({ success: false, message: "Something you picked isn't available any more. Refresh and try again." });
     }
     if (err.code === 'P2020') {
       return res.status(400).json({ success: false, message: 'A value you entered is too large' });
@@ -69,17 +72,19 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
   }
 
   if (err instanceof Prisma.PrismaClientValidationError) {
-    return res.status(400).json({ success: false, message: 'Invalid query parameters' });
+    // A value the route didn't check. Nothing the member can fix, so it's logged for us.
+    logger.error({ err }, 'invalid database query');
+    return res.status(400).json({ success: false, message: 'Something went wrong. Please try again.' });
   }
 
   if (err instanceof MulterError) {
     const message =
       err.code === 'LIMIT_FILE_SIZE'
         ? `File is too large. Max size is ${env.MAX_UPLOAD_MB}MB.`
-        : err.message;
+        : "We couldn't read that upload. Please try again.";
     return res.status(400).json({ success: false, message });
   }
 
   logger.error({ err }, 'Unhandled error');
-  return res.status(500).json({ success: false, message: 'Internal server error' });
+  return res.status(500).json({ success: false, message: SERVER_ERROR });
 }

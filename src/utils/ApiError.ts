@@ -15,22 +15,22 @@ export class ApiError extends Error {
     Object.setPrototypeOf(this, ApiError.prototype);
   }
 
-  static badRequest(msg = 'Bad request', details?: unknown) {
+  static badRequest(msg = "That didn't work. Please check it and try again.", details?: unknown) {
     return new ApiError(400, msg, details);
   }
-  static unauthorized(msg = 'Unauthorized') {
+  static unauthorized(msg = 'Please log in again.') {
     return new ApiError(401, msg);
   }
-  static forbidden(msg = 'Forbidden') {
+  static forbidden(msg = "You don't have access to this.") {
     return new ApiError(403, msg);
   }
-  static notFound(msg = 'Resource not found') {
+  static notFound(msg = "This isn't available any more.") {
     return new ApiError(404, msg);
   }
-  static conflict(msg = 'Conflict', details?: unknown) {
+  static conflict(msg = 'That already exists.', details?: unknown) {
     return new ApiError(409, msg, details);
   }
-  static internal(msg = 'Internal server error') {
+  static internal(msg = 'Something went wrong on our side. Please try again in a minute.') {
     return new ApiError(500, msg);
   }
 }
